@@ -356,6 +356,21 @@ tests/                 pytest suite (mock data + mocked Kaggle API; no credentia
 workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, logs, submissions (git-ignored)
 ```
 
+## Playground playbook (original data, value encodings, seed bagging, stacking)
+
+- `original add --dataset OWNER/NAME` (or `--file`) registers the dataset a Playground competition was
+  synthesized from, renamed to the competition's columns, under `workspaces/<slug>/original/`. It is external
+  data: specs that use it require `external_data` and stay blocked until `rules set --external-data allowed`.
+- `"use_original": true` appends those rows to each training fold only; validation, holdout and the frozen
+  folds never change, so CV stays comparable.
+- Feature recipes: `original_target_stats` (per-value target mean and count from the original data; out of
+  fold for the original rows themselves), `numeric_target_encoding` (in-fold target mean of exact numeric
+  values), `categorical_combos` (pairwise combinations of low-cardinality columns).
+- `"n_seeds": N` trains N seeds per fold and averages them. The heuristic agent refits its best three
+  configurations this way once an ensemble exists.
+- `ensemble --method stack` fits a logistic (or ridge) meta-model on members' logits with nested CV, next to
+  the existing hill-climbing blend.
+
 ## Limitations and next steps
 
 - Multi-target / multi-label competitions are detected but not supported yet.

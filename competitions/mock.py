@@ -16,11 +16,22 @@ KINDS = {
 
 
 def create_mock_competition(dest: Path, kind: str = "binary", n_train: int = 3000, n_test: int = 1000,
-                            seed: int = 0) -> Path:
+                            seed: int = 0, original_rows: int = 0) -> Path:
+    """Writes train/test/sample_submission/solution/metadata to `dest`. With `original_rows`, also writes
+    `<dest>-original.csv`: rows from the same generator with less label noise, mimicking the clean dataset
+    a Playground competition is synthesized from."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {sorted(KINDS)}")
+    df, target_name = _generate(kind, n_train + n_test, seed, noise_scale=0.7)
+    if original_rows:
+        orig, _ = _generate(kind, original_rows, seed + 7919, noise_scale=0.35)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        orig.drop(columns=["id"]).to_csv(dest.parent / f"{dest.name}-original.csv", index=False)
+    return _write(dest, df, target_name, kind, n_train)
+
+
+def _generate(kind: str, n: int, seed: int, noise_scale: float) -> tuple[pd.DataFrame, str]:
     rng = np.random.default_rng(seed)
-    n = n_train + n_test
     x = rng.normal(size=(n, 6))
     cat_a = rng.choice(["red", "green", "blue", "black"], size=n, p=[0.4, 0.3, 0.2, 0.1])
     cat_b = rng.choice([f"lvl{i}" for i in range(30)], size=n)
@@ -36,7 +47,7 @@ def create_mock_competition(dest: Path, kind: str = "binary", n_train: int = 300
     df.loc[rng.random(n) < 0.05, "cat_a"] = None
     df.insert(0, "id", np.arange(100000, 100000 + n))
 
-    noise = rng.normal(scale=0.7, size=n)
+    noise = rng.normal(scale=noise_scale, size=n)
     if kind in ("binary", "binary_label"):
         target_name = "Transported" if kind == "binary_label" else "target"
         y = (signal + noise > 0.3)
@@ -50,7 +61,10 @@ def create_mock_competition(dest: Path, kind: str = "binary", n_train: int = 300
         target_name = "price"
         y = np.round(np.exp(1.5 + 0.35 * (signal + noise)) * 10, 2)
     df[target_name] = y
+    return df, target_name
 
+
+def _write(dest: Path, df: pd.DataFrame, target_name: str, kind: str, n_train: int) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     train, test = df.iloc[:n_train], df.iloc[n_train:]
     train.to_csv(dest / "train.csv", index=False)

@@ -17,8 +17,8 @@ from experiments.features import RECIPES
 from experiments.spec import fingerprint, normalize_spec
 from models.tabular import baseline_families
 
-PRIORS = {"baseline": 1.0, "retry": 0.8, "ensemble": 0.7, "tune": 0.6, "target": 0.6, "features": 0.5,
-          "calibrate": 0.4, "revisit": 0.3, "seed": 0.2}
+PRIORS = {"baseline": 1.0, "retry": 0.8, "original": 0.8, "ensemble": 0.7, "tune": 0.6, "target": 0.6,
+          "features": 0.5, "stack": 0.5, "calibrate": 0.4, "revisit": 0.3, "seed": 0.3}
 EXPLORATORY = {"baseline", "revisit", "retry"}
 CARRY_EXCLUDE = {"random_state", "random_seed", "n_jobs", "verbose"}
 
@@ -78,6 +78,14 @@ class HeuristicAgent:
     def _carry(params: dict[str, Any] | None) -> dict[str, Any]:
         return {k: v for k, v in (params or {}).items() if k not in CARRY_EXCLUDE}
 
+    @staticmethod
+    def _base(e: dict[str, Any]) -> dict[str, Any]:
+        """Spec fields that should follow a configuration when it is varied (data choices, not the model)."""
+        out: dict[str, Any] = {}
+        if e.get("use_original"):
+            out["use_original"] = True
+        return out
+
     # Candidate generation
     def candidates(self, ctx: ResearchContext) -> list[tuple[Proposal, float]]:
         """Returns (proposal, estimated_seconds) pairs before scoring."""
@@ -124,7 +132,7 @@ class HeuristicAgent:
                 continue
             spec = {"kind": "tune", "model": fam_best["model"], "features": fam_best["features"],
                     "feature_params": fam_best["feature_params"], "target_transform": fam_best["target_transform"],
-                    "n_trials": ctx.loop["tune_trials"], "timeout": ctx.loop["tune_seconds"]}
+                    "n_trials": ctx.loop["tune_trials"], "timeout": ctx.loop["tune_seconds"], **self._base(fam_best)}
             out.append((Proposal(spec, f"Optuna search over {fam_best['model']} hyperparameters on features "
                                        f"{fam_best['features'] or ['base']} beats the current "
                                        f"{fam_best['cv_score']:.6f} from exp {fam_best['id']}.",
@@ -141,12 +149,28 @@ class HeuristicAgent:
                 fparams["interaction_columns"] = [c for c in (top.get("top_features") or [])
                                                   if c in self.numeric_columns][:6] or self.numeric_columns[:6]
             spec = {"kind": "train", "model": top["model"], "params": self._carry(top["params"]), "features": feats,
-                    "feature_params": fparams, "target_transform": top["target_transform"], "seed": top["seed"]}
+                    "feature_params": fparams, "target_transform": top["target_transform"], "seed": top["seed"],
+                    **self._base(top)}
             out.append((Proposal(spec, f"Adding {recipe} ({RECIPES[recipe]}) to the best {top['model']} "
                                        f"configuration (exp {top['id']}, {top['cv_score']:.6f}) adds signal the "
                                        "model cannot build from raw columns.",
                                  f"features:{top['model']}:{recipe}", parent_id=top["id"]),
                         secs.get(top["model"], default_secs)))
+
+        # Playground: add the original dataset to every training fold (top solutions almost always do).
+        if ctx.has_original:
+            for fam_best in ranked[:3]:
+                if fam_best.get("use_original"):
+                    continue
+                spec = {"kind": "train", "model": fam_best["model"], "params": self._carry(fam_best["params"]),
+                        "features": fam_best["features"], "feature_params": fam_best["feature_params"],
+                        "target_transform": fam_best["target_transform"], "seed": fam_best["seed"],
+                        "use_original": True}
+                out.append((Proposal(spec, f"Appending the original dataset's rows to each training fold gives "
+                                           f"{fam_best['model']} (exp {fam_best['id']}, {fam_best['cv_score']:.6f}) "
+                                           "cleaner examples of the patterns the synthetic data was drawn from.",
+                                     f"original:{fam_best['model']}", parent_id=fam_best["id"]),
+                            secs.get(fam_best["model"], default_secs) * 1.3))
 
         # Regression target transform.
         if ctx.task_type == "regression" and ctx.target_stats.get("non_negative") \
@@ -159,13 +183,14 @@ class HeuristicAgent:
                                  parent_id=top["id"]), secs.get(top["model"], default_secs)))
 
         # Carry the winning feature set to other families.
-        if top["features"]:
+        if top["features"] or top.get("use_original"):
             for fam_best in ranked[1:4]:
-                if set(fam_best["features"]) == set(top["features"]):
+                if set(fam_best["features"]) == set(top["features"]) \
+                        and bool(fam_best.get("use_original")) == bool(top.get("use_original")):
                     continue
                 spec = {"kind": "train", "model": fam_best["model"], "params": self._carry(fam_best["params"]),
                         "features": top["features"], "feature_params": top["feature_params"],
-                        "target_transform": top["target_transform"], "seed": fam_best["seed"]}
+                        "target_transform": top["target_transform"], "seed": fam_best["seed"], **self._base(top)}
                 out.append((Proposal(spec, f"Features {top['features']} improved {top['model']}; they may also "
                                            f"lift {fam_best['model']} ({fam_best['cv_score']:.6f}) and diversify the "
                                            "ensemble.", f"revisit:{fam_best['model']}", parent_id=fam_best["id"]),
@@ -182,27 +207,36 @@ class HeuristicAgent:
                                  f"A hill-climbed blend of the top diverse models beats the best single model "
                                  f"({best_single['cv_score']:.6f}) because their errors are not fully correlated.",
                                  "ensemble:hill_climb"), 30.0))
+            out.append((Proposal({"kind": "ensemble", "method": "stack", "top_k": 12, "seed": len(ensembles)},
+                                 "A linear meta-model on the members' logits (fit in nested CV) can weight models "
+                                 "per region of confidence and beat a fixed-weight blend.", "stack:linear"), 30.0))
             if ctx.task_type == "binary" and ctx.metric == "logloss":
                 out.append((Proposal({"kind": "ensemble", "method": "hill_climb", "top_k": 8, "calibrate": True,
                                       "seed": len(ensembles)},
                                      "Platt-calibrating the blend (fit in nested CV) lowers log loss.",
                                      "calibrate:ensemble"), 30.0))
 
-        # Seed bagging of the best single model for ensemble diversity.
+        # Seed bagging: refit the strongest single configurations with several seeds per fold. Steadier
+        # predictions, usually a small CV gain, and better ensemble members.
         if ensembles or len(singles) >= 6:
-            used_seeds = {e["seed"] for e in ctx.experiments if e["model"] == top["model"]
-                          and e["features"] == top["features"]}
-            for k in range(1, 4):
-                seed = top["seed"] + k
-                if seed in used_seeds:
+            bagged = {(e["model"], tuple(e["features"]), bool(e.get("use_original")))
+                      for e in ctx.experiments if (e.get("n_seeds") or 1) > 1 and e["status"] != "cancelled"}
+            singles_ranked = sorted([e for e in singles if (e.get("n_seeds") or 1) == 1],
+                                    key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)
+            for e in singles_ranked[:3]:
+                key = (e["model"], tuple(e["features"]), bool(e.get("use_original")))
+                if key in bagged:
                     continue
-                spec = {"kind": "train", "model": top["model"], "params": self._carry(top["params"]),
-                        "features": top["features"], "feature_params": top["feature_params"],
-                        "target_transform": top["target_transform"], "seed": seed}
-                out.append((Proposal(spec, f"Re-training the best {top['model']} config with seed {seed} gives a "
-                                           "decorrelated member for blending.", f"seed:{top['model']}",
-                                     parent_id=top["id"]), secs.get(top["model"], default_secs)))
-                break
+                bagged.add(key)
+                n_seeds = int(ctx.loop.get("bag_seeds", 3))
+                spec = {"kind": "train", "model": e["model"], "params": self._carry(e["params"]),
+                        "features": e["features"], "feature_params": e["feature_params"],
+                        "target_transform": e["target_transform"], "seed": e["seed"], "n_seeds": n_seeds,
+                        **self._base(e)}
+                out.append((Proposal(spec, f"Averaging {n_seeds} seeds per fold of exp {e['id']} "
+                                           f"({e['model']}, {e['cv_score']:.6f}) reduces variance and gives a "
+                                           "steadier ensemble member.", f"seed:{e['model']}", parent_id=e["id"]),
+                            secs.get(e["model"], default_secs) * n_seeds))
         return out
 
     def _applicable_recipes(self, ctx: ResearchContext, family: str) -> list[str]:
@@ -218,6 +252,12 @@ class HeuristicAgent:
             out.append("text_basic")
         if ctx.task_type in ("binary", "regression") and ct.get("categorical", 0):
             out.append("target_encoding")
+        if ctx.task_type in ("binary", "regression") and ct.get("numeric", 0):
+            out.append("numeric_target_encoding")
+        if ct.get("categorical", 0) + ct.get("numeric", 0) >= 2:
+            out.append("categorical_combos")
+        if ctx.has_original:
+            out.append("original_target_stats")
         if family == "linear":
             out.append("log_numeric")
         return out

@@ -47,6 +47,7 @@ class ResearchContext:
     running: int
     loop: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
+    has_original: bool = False      # an original dataset is registered and external data is allowed
 
     @property
     def metric_obj(self) -> Metric:
@@ -105,7 +106,8 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
             "target_transform": e["spec"].get("target_transform", "none"), "seed": e["spec"].get("seed"),
             "spec_params": e["spec"].get("params", {}), "params": e["params"],
             "members": e["spec"].get("members"), "method": e["spec"].get("method"),
-            "calibrate": e["spec"].get("calibrate"),
+            "calibrate": e["spec"].get("calibrate"), "n_seeds": e["spec"].get("n_seeds", 1),
+            "use_original": bool(e["spec"].get("use_original")),
             "cv_score": e["cv_score"], "cv_std": e["cv_std"], "train_seconds": e["train_seconds"],
             "improved": improved, "best_before": prev, "proposed_by": e["proposed_by"],
             "error": (e["error"] or "").splitlines()[0][:200] if e["error"] else None,
@@ -129,4 +131,5 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
         queued=sum(x["status"] == "queued" for x in experiments),
         running=sum(x["status"] == "running" for x in experiments),
         loop=loop, warnings=profile.get("warnings", []),
+        has_original=bool(config.get("original")) and config.get("rules", {}).get("external_data") == "allowed",
     )

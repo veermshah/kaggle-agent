@@ -36,6 +36,20 @@ which is fine for plain tabular work.
 Offline / no credentials: `python main.py mock create --kind binary --out data/mock-binary` then
 `python main.py start --competition mock-binary --data-dir data/mock-binary`.
 
+### Playground competitions: register the original dataset
+
+Playground data is synthesized from a public "original" dataset, and nearly every top solution trains on it
+too. The competition's Data tab names it. Using it is external data, so ask the user to record the rules
+decision first (`rules set --external-data allowed` is a gated command), then:
+
+```sh
+python main.py original add --dataset OWNER/NAME          # or --file path.csv; --map Orig=CompName to rename
+python main.py original show
+```
+
+After that the agent proposes `use_original` runs (original rows appended to each training fold, never to
+validation) and the `original_target_stats` features.
+
 ## 2. Baselines
 
 ```sh
@@ -63,6 +77,11 @@ Each round (about every 5 to 10 minutes; use `sleep 300` between checks, never a
    `python main.py exp propose --spec '{"model":"lgbm","params":{...},"features":["count_encoding"]}' --hypothesis "..."`.
    `python main.py exp suggest` lists the heuristic agent's ranked ideas; `python main.py features list` lists
    the built-in feature recipes (unknown names are refused).
+   What usually wins tabular Playground episodes, roughly in order: original data (`"use_original": true`),
+   value-level encodings (`numeric_target_encoding`, `target_encoding`, `categorical_combos`, `count_encoding`),
+   a tuned GBDT per family, then refits of the best configs with `"n_seeds": 3` to `5`, then an ensemble of
+   diverse members (`ensemble --method hill_climb` and `--method stack`; keep whichever has the better CV).
+   Trust CV over the public leaderboard: the public split is small and the private one decides the ranks.
 5. New feature ideas go in `workspaces/<slug>/custom_features/<name>.py` defining `transform(df) -> DataFrame`.
    Check them with `python main.py features test --name <name>` (leakage flags, one-fold score delta), then ask
    the user to approve (`features approve --name <name> --yes`, a gated command) and reference them as
@@ -84,6 +103,13 @@ Stop when the budget ends, `status` says the daemon stopped (no improvement / no
 5. The VM is wiped after the session, so save the notes: copy `workspaces/<slug>/REPORT.md` and
    `research_notes.md` to `runs/<slug>/`, commit them on a branch named `runs/<slug>` and push. Never commit
    competition data, predictions or submission files (Kaggle rules forbid sharing data).
+
+## Running on the user's own GPU machine
+
+The same runbook works in a local Claude Code session (README "Setup"). There, `python main.py gpu` decides
+which families train on the GPU, and `python main.py research -c <slug> --with-daemon` keeps the daemon
+running for days with headless sessions on the user's Claude plan; no cloud VM pausing. Never assume a
+shared machine is free: ask the user before starting long runs on it.
 
 ## Human gates (never work around these)
 

@@ -10,11 +10,11 @@ import json
 import re
 from typing import Any
 
-from experiments.features import validate_recipes
+from experiments.features import ORIGINAL_RECIPES, validate_recipes
 from models.tabular import FAMILIES, get_family
 
 KINDS = ("train", "tune", "ensemble")
-ENSEMBLE_METHODS = ("hill_climb", "mean", "rank_mean")
+ENSEMBLE_METHODS = ("hill_climb", "mean", "rank_mean", "stack")
 FINGERPRINT_EXCLUDE = {"device", "max_seconds", "n_trials", "timeout", "requires"}
 PARAM_TYPES = (int, float, str, bool, type(None))
 PARAM_NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
@@ -42,7 +42,7 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         raise SpecError(f"kind must be one of {KINDS}")
     allowed = {"kind", "model", "params", "features", "feature_params", "target_transform", "seed", "device",
                "requires", "max_seconds", "n_trials", "timeout", "members", "method", "calibrate", "top_k",
-               "notes"}
+               "notes", "n_seeds", "use_original"}
     unknown = set(spec) - allowed
     if unknown:
         raise SpecError(f"Unknown spec fields: {sorted(unknown)}")
@@ -66,6 +66,16 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
             raise SpecError("target_transform must be none or log1p")
         if spec["target_transform"] == "log1p" and task_type and task_type != "regression":
             raise SpecError("log1p target transform only applies to regression")
+        spec["n_seeds"] = int(spec.get("n_seeds", 1))
+        if not 1 <= spec["n_seeds"] <= 10:
+            raise SpecError("n_seeds must be between 1 and 10")
+        spec["use_original"] = bool(spec.get("use_original", False))
+        if spec["use_original"] or ORIGINAL_RECIPES & set(spec["features"]):
+            spec["requires"] = sorted(set(spec["requires"]) | {"external_data"})
+        if spec["n_seeds"] == 1:
+            del spec["n_seeds"]          # keep fingerprints of older single-seed specs unchanged
+        if not spec["use_original"]:
+            del spec["use_original"]
         if kind == "tune":
             spec["n_trials"] = int(spec.get("n_trials", 40))
             spec["timeout"] = int(spec.get("timeout", 1800))
@@ -73,6 +83,9 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
             if key in spec:
                 raise SpecError(f"'{key}' is only valid for ensemble specs")
     else:
+        for key in ("n_seeds", "use_original"):
+            if key in spec:
+                raise SpecError(f"'{key}' is only valid for train/tune specs")
         spec["method"] = spec.get("method", "hill_climb")
         if spec["method"] not in ENSEMBLE_METHODS:
             raise SpecError(f"method must be one of {ENSEMBLE_METHODS}")

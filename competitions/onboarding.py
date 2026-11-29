@@ -17,7 +17,7 @@ from tracking.db import Tracker
 
 log = logging.getLogger("kaggle_agent.onboarding")
 
-PRESERVE_KEYS = ("rules", "autosubmit", "validation", "agent", "submission_budget")
+PRESERVE_KEYS = ("rules", "autosubmit", "validation", "agent", "submission_budget", "original")
 
 
 def client_for(config: dict[str, Any]) -> KaggleClient:

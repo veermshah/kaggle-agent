@@ -12,6 +12,7 @@ from typing import Any
 
 import joblib
 import numpy as np
+import pandas as pd
 
 from competitions.tabular import TabularData, load_tabular
 from core.workspace import Workspace
@@ -46,10 +47,11 @@ class CVContext:
     def holdout_idx(self) -> np.ndarray:
         return np.where(self.folds == HOLDOUT)[0]
 
-    def features(self, recipes: list[str], params: dict[str, Any]) -> FeatureFrame:
-        key = json.dumps([recipes, params], sort_keys=True)
+    def features(self, recipes: list[str], params: dict[str, Any], include_original: bool = False) -> FeatureFrame:
+        key = json.dumps([recipes, params, include_original], sort_keys=True)
         if key not in self._features:
-            self._features[key] = build_features(self.data, recipes, params, custom_loader(self.ws))
+            self._features[key] = build_features(self.data, recipes, params, custom_loader(self.ws),
+                                                 include_original=include_original)
         return self._features[key]
 
     def label_range(self) -> tuple[int, int] | None:
@@ -112,11 +114,17 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
     family = get_family(spec["model"])
     task, data = ctx.task, ctx.data
     full_params = {**family.defaults(task), **params}
-    ff = ctx.features(spec.get("features", []), spec.get("feature_params", {}))
+    use_original = bool(spec.get("use_original"))
+    ff = ctx.features(spec.get("features", []), spec.get("feature_params", {}), include_original=use_original)
     y = data.y
     y_fit = np.log1p(y) if spec.get("target_transform") == "log1p" else y
     if spec.get("target_transform") == "log1p" and (y < 0).any():
         raise ValueError("log1p target transform needs a non-negative target")
+    y_orig = None
+    if use_original:
+        y_orig = data.y_original.astype(float) if task == "regression" else data.y_original
+        y_orig = np.log1p(y_orig) if spec.get("target_transform") == "log1p" else y_orig
+    n_seeds = max(1, int(spec.get("n_seeds", 1)))
 
     n, k = len(y), data.n_classes
     hold = ctx.holdout_idx
@@ -147,31 +155,53 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
             X_tr, X_va = ff.train.iloc[tr].reset_index(drop=True), ff.train.iloc[va].reset_index(drop=True)
             X_te = ff.test
             X_ho = ff.train.iloc[hold].reset_index(drop=True) if len(hold) else None
+            X_or = ff.original.copy() if use_original else None
             if ff.target_encode:
                 X_tr, X_va, X_te, X_ho = X_tr.copy(), X_va.copy(), X_te.copy(), (X_ho.copy() if X_ho is not None else None)
                 for c in ff.target_encode:
-                    others = [X_va[c], X_te[c]] + ([X_ho[c]] if X_ho is not None else [])
+                    extra = [x for x in (X_ho, X_or) if x is not None]
+                    others = [X_va[c], X_te[c]] + [x[c] for x in extra]
                     enc_tr, enc_o = target_encode(X_tr[c], y_fit[tr].astype(float), others, seed=spec["seed"])
                     X_tr[f"{c}_te"], X_va[f"{c}_te"], X_te[f"{c}_te"] = enc_tr, enc_o[0], enc_o[1]
-                    if X_ho is not None:
-                        X_ho[f"{c}_te"] = enc_o[2]
-            fit = family.fit(X_tr, y_fit[tr], X_va, y_fit[va], full_params, task, k, ff.categorical, device,
-                             spec["seed"] + f)
-            p_va = family.predict(fit.model, X_va, task)
-            test_part = family.predict(fit.model, X_te, task)
-            hold_part = family.predict(fit.model, X_ho, task) if X_ho is not None else np.zeros(0)
+                    for x, enc in zip(extra, enc_o[2:]):
+                        x[f"{c}_te"] = enc
+            # The original dataset only ever joins the training side of a fold, never validation.
+            X_fit, y_tr_fit = X_tr, y_fit[tr]
+            if X_or is not None:
+                X_fit = pd.concat([X_tr, X_or], ignore_index=True)
+                y_tr_fit = np.concatenate([y_tr_fit, y_orig])
+            # Seed bagging: average n_seeds models per fold (cheap, steady gain for GBDTs).
+            p_va = test_part = hold_part = 0.0
+            fold_iters, fold_imp = [], {}
+            for s_i in range(n_seeds):
+                fit = family.fit(X_fit, y_tr_fit, X_va, y_fit[va], full_params, task, k, ff.categorical, device,
+                                 spec["seed"] + f + 1000 * s_i)
+                p_va = p_va + family.predict(fit.model, X_va, task) / n_seeds
+                test_part = test_part + family.predict(fit.model, X_te, task) / n_seeds
+                if X_ho is not None:
+                    hold_part = hold_part + family.predict(fit.model, X_ho, task) / n_seeds
+                fold_iters.append(fit.best_iteration)
+                for name, v in list(fit.importance.items())[:200]:
+                    fold_imp[name] = fold_imp.get(name, 0.0) + v / n_seeds
+                last_model = fit.model
+                if s_i < n_seeds - 1:
+                    del fit
+            if X_ho is None:
+                hold_part = np.zeros(0)
             oof[va] = p_va
+            iters = [b for b in fold_iters if b is not None]
+            fit.best_iteration = int(np.mean(iters)) if iters else None
             best_iters.append(fit.best_iteration)
-            importances.append(dict(list(fit.importance.items())[:200]))
+            importances.append(dict(sorted(fold_imp.items(), key=lambda t: -t[1])))
             if ckpt:
                 np.savez(ckpt, run_key=run_key, p_va=p_va, p_te=test_part, p_hold=hold_part,
                          best_iter=-1 if fit.best_iteration is None else fit.best_iteration,
                          importance=json.dumps(importances[-1]))
                 if keep_models:
                     (save_dir / "models").mkdir(exist_ok=True)
-                    joblib.dump(fit.model, save_dir / "models" / f"fold_{f}.joblib", compress=3)
+                    joblib.dump(last_model, save_dir / "models" / f"fold_{f}.joblib", compress=3)
             log.info("fold %s trained in %.1fs (best_iter=%s)", f, time.time() - t0, fit.best_iteration)
-            del fit
+            del fit, last_model
             gc.collect()
 
         test_sum += test_part

@@ -25,7 +25,14 @@ RECIPES = {
     "log_numeric": "log1p of skewed non-negative numeric columns",
     "text_basic": "character and word counts of free-text columns",
     "target_encoding": "out-of-fold smoothed target mean for categorical columns (binary/regression)",
+    "numeric_target_encoding": "out-of-fold target mean of each exact numeric value (Playground trick: synthetic "
+                               "rows keep the original data's value-target links)",
+    "categorical_combos": "pairwise combinations of the categorical / low-cardinality columns as new categoricals",
+    "original_target_stats": "per-value target mean and count looked up in the original dataset "
+                             "(needs `original add`; counts as external data)",
 }
+ORIGINAL_RECIPES = {"original_target_stats"}
+COMBO_MAX_CARD = 64
 RARE_MIN_COUNT = 3
 
 
@@ -35,6 +42,7 @@ class FeatureFrame:
     test: pd.DataFrame
     categorical: list[str]
     target_encode: list[str] = field(default_factory=list)
+    original: pd.DataFrame | None = None       # features for the original dataset's rows (if included)
 
 
 def validate_recipes(recipes: list[str]) -> list[str]:
@@ -45,12 +53,18 @@ def validate_recipes(recipes: list[str]) -> list[str]:
 
 
 def build_features(data: TabularData, recipes: list[str], params: dict[str, Any] | None = None,
-                   custom_loader=None) -> FeatureFrame:
+                   custom_loader=None, include_original: bool = False) -> FeatureFrame:
+    """Features for train and test, plus the original dataset's rows when `include_original` (they are then
+    part of every unsupervised statistic, and the trainer can append them to each training fold)."""
     params = params or {}
     recipes = validate_recipes(recipes)
+    if (include_original or ORIGINAL_RECIPES & set(recipes)) and data.original is None:
+        raise ValueError("This experiment uses the original dataset, but none is registered: "
+                         "python main.py original add ...")
     ctypes = data.column_types
-    n_train = len(data.train)
-    df = pd.concat([data.train, data.test], ignore_index=True)
+    n_train, n_test = len(data.train), len(data.test)
+    frames = [data.train, data.test] + ([data.original] if include_original else [])
+    df = pd.concat(frames, ignore_index=True)
     out: dict[str, pd.Series] = {}
     numeric = [c for c in ctypes.get("numeric", []) if c in df.columns]
     categorical = [c for c in ctypes.get("categorical", []) if c in df.columns]
@@ -107,6 +121,21 @@ def build_features(data: TabularData, recipes: list[str], params: dict[str, Any]
         out["row_max"] = m.max(axis=1)
         out["row_n_zero"] = (m == 0).sum(axis=1).astype("float32")
 
+    if "categorical_combos" in recipes:
+        pool = [c for c in categorical if df[c].nunique() <= COMBO_MAX_CARD]
+        pool += [c for c in numeric if 2 < df[c].nunique() <= COMBO_MAX_CARD]
+        pool = [c for c in params.get("combo_columns", []) if c in pool] or pool[:6]
+        for a, b in combinations(pool, 2):
+            name = f"{a}__{b}"
+            combo = df[a].astype("string").fillna("nan") + "|" + df[b].astype("string").fillna("nan")
+            counts = combo.value_counts()
+            combo = combo.where(~combo.isin(counts.index[counts < RARE_MIN_COUNT]), "__rare__")
+            out[name] = combo.astype("category")
+            cat_cols.append(name)
+
+    if "original_target_stats" in recipes:
+        out.update(_original_target_stats(data, df, numeric + categorical, n_train + n_test, include_original))
+
     if "numeric_interactions" in recipes:
         cols = [c for c in params.get("interaction_columns", []) if c in numeric] or numeric[:6]
         for a, b in combinations(cols[:6], 2):
@@ -126,7 +155,11 @@ def build_features(data: TabularData, recipes: list[str], params: dict[str, Any]
                 raise ValueError(f"Recipe {r} needs a custom feature loader")
             custom_df = df.copy()
             if data.id_column and data.train_ids is not None and data.test_ids is not None:
-                custom_df.insert(0, data.id_column, pd.concat([data.train_ids, data.test_ids], ignore_index=True))
+                ids = [data.train_ids, data.test_ids]
+                if include_original:
+                    ids.append(pd.Series([None] * len(data.original), dtype=data.train_ids.dtype
+                                         if data.train_ids.dtype.kind in "OSU" else "float64"))
+                custom_df.insert(0, data.id_column, pd.concat(ids, ignore_index=True))
             extra = custom_loader(r.split(":", 1)[1])(custom_df)
             if len(extra) != len(df):
                 raise ValueError(f"Custom feature {r} returned {len(extra)} rows, expected {len(df)}")
@@ -134,9 +167,52 @@ def build_features(data: TabularData, recipes: list[str], params: dict[str, Any]
                 out[f"{r.split(':', 1)[1]}__{c}"] = extra[c].reset_index(drop=True)
 
     X = pd.DataFrame(out)
-    te = cat_cols if "target_encoding" in recipes and data.task_type in ("binary", "regression") else []
-    return FeatureFrame(X.iloc[:n_train].reset_index(drop=True), X.iloc[n_train:].reset_index(drop=True),
-                        cat_cols, te)
+    te: list[str] = []
+    if data.task_type in ("binary", "regression"):
+        if "target_encoding" in recipes:
+            te += cat_cols
+        if "numeric_target_encoding" in recipes:
+            te += [c for c in numeric if 2 < df[c].nunique() <= max(50, len(df) // 4)]
+    orig = X.iloc[n_train + n_test:].reset_index(drop=True) if include_original else None
+    return FeatureFrame(X.iloc[:n_train].reset_index(drop=True),
+                        X.iloc[n_train:n_train + n_test].reset_index(drop=True), cat_cols, te, orig)
+
+
+def _original_target_stats(data: TabularData, df: pd.DataFrame, columns: list[str], n_comp: int,
+                           include_original: bool, n_inner: int = 5) -> dict[str, pd.Series]:
+    """For each column, the original dataset's target mean (per class for multiclass) and row count for
+    that exact value. Competition rows look values up in the whole original dataset. When the original
+    rows are themselves in the frame (to be trained on), they get out-of-fold values so a row never sees
+    its own target."""
+    orig, y = data.original, data.y_original
+    if data.task_type == "multiclass":
+        targets = {f"p{k}": (y == k).astype(float) for k in range(data.n_classes)}
+    else:
+        targets = {"mean": y.astype(float)}
+    out: dict[str, pd.Series] = {}
+    folds = np.arange(len(orig)) % n_inner
+    np.random.default_rng(0).shuffle(folds)
+    for c in columns:
+        keys_orig = orig[c].astype("string").fillna("__nan__").reset_index(drop=True)
+        keys_all = df[c].astype("string").fillna("__nan__").reset_index(drop=True)
+        counts = keys_orig.value_counts()
+        cnt = keys_all.map(counts).astype("float32")
+        for tname, t in targets.items():
+            table = pd.Series(t).groupby(keys_orig.to_numpy()).mean()
+            col = keys_all.map(table).astype("float32")
+            if include_original:
+                own = np.full(len(orig), np.nan, dtype="float32")
+                for f in range(n_inner):
+                    fit, app = folds != f, folds == f
+                    sub = pd.Series(t[fit]).groupby(keys_orig[fit].to_numpy()).mean()
+                    own[app] = keys_orig[app].map(sub).to_numpy(dtype="float32", na_value=np.nan)
+                col.iloc[n_comp:] = own
+            out[f"orig_{tname}_{c}"] = col
+        if include_original:
+            own_cnt = cnt.iloc[n_comp:].to_numpy() * (n_inner - 1) / n_inner
+            cnt.iloc[n_comp:] = own_cnt.astype("float32")
+        out[f"orig_count_{c}"] = cnt
+    return out
 
 
 def _te_stats(cat: pd.Series, y: np.ndarray, prior: float, smoothing: float) -> pd.Series:

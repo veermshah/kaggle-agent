@@ -53,9 +53,33 @@ def cmd_start(args):
 def cmd_mock(args):
     from competitions.mock import create_mock_competition
     path = create_mock_competition(Path(args.out), args.kind, n_train=args.rows, n_test=max(200, args.rows // 3),
-                                   seed=args.seed)
-    return {"data_dir": str(path.resolve()), "kind": args.kind,
-            "next_step": f"python main.py start --competition mock-{args.kind.replace('_', '-')} --data-dir {path}"}
+                                   seed=args.seed, original_rows=args.with_original)
+    out = {"data_dir": str(path.resolve()), "kind": args.kind,
+           "next_step": f"python main.py start --competition mock-{args.kind.replace('_', '-')} --data-dir {path}"}
+    if args.with_original:
+        out["original_file"] = str((path.parent / f"{path.name}-original.csv").resolve())
+    return out
+
+
+@command("original")
+def cmd_original(args):
+    """Register the dataset a Playground competition was synthesized from (training-side augmentation and
+    `original_target_stats` features). Using it counts as external data, so experiments that touch it stay
+    blocked until the user records `rules set --external-data allowed`."""
+    from competitions.original import register_original, show_original
+    ws = _ws(args)
+    if args.action == "show":
+        return show_original(ws)
+    if bool(args.file) == bool(args.dataset):
+        raise UserError("Give exactly one of --file PATH or --dataset OWNER/NAME")
+    mapping = {}
+    for item in args.map or []:
+        if "=" not in item:
+            raise UserError(f"--map takes ORIGINAL_NAME=COMPETITION_NAME, got {item!r}")
+        a, b = item.split("=", 1)
+        mapping[a] = b
+    return register_original(ws, file=args.file, dataset=args.dataset, dataset_file=args.dataset_file,
+                             mapping=mapping)
 
 
 @command("status")
@@ -578,6 +602,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", required=True)
     sp.add_argument("--rows", type=int, default=3000)
     sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--with-original", type=int, default=0, metavar="ROWS",
+                    help="also write a cleaner 'original' dataset of ROWS rows next to the data directory")
+
+    sp = add("original", "register / show the original dataset a Playground competition was generated from")
+    sp.add_argument("action", choices=["add", "show"])
+    sp.add_argument("--file", help="local CSV/parquet")
+    sp.add_argument("--dataset", help="Kaggle dataset OWNER/NAME to download")
+    sp.add_argument("--dataset-file", help="which file in the Kaggle dataset (default: the largest table)")
+    sp.add_argument("--map", nargs="*", help="rename columns: ORIGINAL_NAME=COMPETITION_NAME")
 
     sp = add("status", "competition, best model, running work, daemon state")
     sp.add_argument("--with-submissions", action="store_true", help="include today's submission usage (API call)")
@@ -640,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run", action="store_true")
     sp = add("ensemble", "queue an ensemble of the best experiments")
     sp.add_argument("--members", type=int, nargs="+")
-    sp.add_argument("--method", default="hill_climb", choices=["hill_climb", "mean", "rank_mean"])
+    sp.add_argument("--method", default="hill_climb", choices=["hill_climb", "mean", "rank_mean", "stack"])
     sp.add_argument("--top-k", type=int, default=8)
     sp.add_argument("--calibrate", action="store_true")
     sp.add_argument("--force", action="store_true")
@@ -717,7 +750,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("submit", "approve"), ("rules", "set"),
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
-                   ("research", None), ("sandbox-exec", None)}
+                   ("research", None), ("sandbox-exec", None), ("original", "add")}
 
 
 def _agent_forbidden(args) -> bool:
