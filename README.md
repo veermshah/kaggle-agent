@@ -1,5 +1,7 @@
 # kaggle-agent
 
+[![tests](https://github.com/veermshah/kaggle-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/veermshah/kaggle-agent/actions/workflows/tests.yml)
+
 An autonomous, reusable agent for Kaggle competitions. Point it at a competition slug and it downloads the
 data, profiles it, freezes a validation scheme, trains baselines, then keeps proposing, running and
 evaluating experiments (hyperparameter search, feature engineering, model selection, ensembling) for as long
