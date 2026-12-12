@@ -2,6 +2,14 @@
 
 [![tests](https://github.com/veermshah/kaggle-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/veermshah/kaggle-agent/actions/workflows/tests.yml)
 
+An autonomous Kaggle competition agent that profiles data, freezes validation folds, runs queued ML experiments in SQLite, and waits for human approval before submitting.
+
+![kaggle-agent run showing profiling, frozen folds, experiment queue, and submission approval prompt](docs/media/kaggle-agent-run.gif)
+
+**Crash-safe experiment scheduler (1 GPU + N CPU workers) with leakage guards, covered by 69 tests in CI.**
+
+[Write-up](https://veermickey.com/projects/kaggle-agent/)
+
 An autonomous, reusable agent for Kaggle competitions. Point it at a competition slug and it downloads the
 data, profiles it, freezes a validation scheme, trains baselines, then keeps proposing, running and
 evaluating experiments (hyperparameter search, feature engineering, model selection, ensembling) for as long
