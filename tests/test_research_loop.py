@@ -63,7 +63,8 @@ def test_context_marks_improvements_per_competition(make_comp, tracker):
     for i, cv in enumerate((0.95, 0.95004)):
         tracker.create_experiment(ws.slug, normalize_spec({"model": "lgbm", "seed": i}), fingerprint=str(i),
                                   hypothesis="h", validation_version=version, status="succeeded", cv_score=cv,
-                                  fold_scores_json=str([cv - 0.001, cv, cv + 0.001]), finished_at=f"2026-12-01T0{i}:00:00")
+                                  fold_scores_json=str([cv - 0.001, cv, cv + 0.001]),
+                                  finished_at=f"2026-12-01T0{i}:00:00")
     assert [e["improved"] for e in build_context(ws, tracker).experiments] == [True, True]
     cfg = ws.load_config()
     cfg["loop"] = {"min_improvement": 0.0002}
@@ -146,7 +147,8 @@ def test_agent_never_runs_out_of_ideas(loop, baselines):
 def test_refinements_wait_for_baselines_and_stay_in_the_search_space(loop, baselines):
     agent = HeuristicAgent()
     assert agent.refinements(_ctx(baselines[:1], loop), 3, set()) == []
-    top = {**baselines[0], "params": {"learning_rate": 0.149, "num_leaves": 256, "subsample": 1.0, "n_estimators": 10000}}
+    params = {"learning_rate": 0.149, "num_leaves": 256, "subsample": 1.0, "n_estimators": 10000}
+    top = {**baselines[0], "params": params}
     for i in range(20):
         p = agent._neighbour(_ctx(baselines, loop), top, i).spec["params"]
         assert 0.01 <= p["learning_rate"] <= 0.15 and 8 <= p["num_leaves"] <= 256 and 0.5 <= p["subsample"] <= 1

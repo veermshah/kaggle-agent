@@ -168,8 +168,10 @@ one is used.
 2. asks the research agent for proposals when the queue is low; every proposal has a stated hypothesis,
 3. dispatches each experiment to its own subprocess (one GPU-heavy job at a time, CPU jobs alongside),
 4. kills experiments that exceed `max_experiment_seconds`, retries crashed ones up to `max_attempts`, re-queues GPU OOMs on CPU,
-5. stops on its budget (`--max-hours`, `--max-experiments`), when nothing improves for `stop_after_no_improvement`
-   experiments, when the agent has nothing new, on `python main.py stop`, or when free disk falls below `min_free_disk_gb`.
+5. checks periodically whether a better model is waiting to be submitted (only if you enabled autosubmit) and
+   polls for pending scores,
+6. stops on its budget (`--max-hours`, `--max-experiments`), when nothing improves for `stop_after_no_improvement`
+   experiments of this run, when the agent has nothing new, on `python main.py stop`, or when free disk falls below `min_free_disk_gb`.
 
 The LLM does not need to stay connected: all state is in SQLite, so you can kill the daemon or reboot and
 run `python main.py resume`.
@@ -183,13 +185,17 @@ run `python main.py resume`.
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
 | `target:` | log1p target for skewed non-negative regression targets |
 | `revisit:<family>` | carries a winning feature set to the other families |
-| `ensemble`, `calibrate` | hill-climbing blend of diverse top models; Platt calibration for log loss |
+| `te:<family>` | target encodings of exact high-cardinality values, their crosses with key columns, in-fold selected pairs, several smoothing levels |
+| `ensemble`, `stack`, `calibrate` | hill-climbing blends in logit space (signed) and rank space, regularized stacking; Platt calibration for log loss |
 | `seed:` | seed-bagged copies of the best model for ensemble diversity |
 | `retry:` | re-runs GPU failures on CPU |
+| `refine:` | fills rounds when the arms above run dry: longer re-tuning, nearby parameters, feature subsets, bigger seed bags |
 
 Candidates are scored by arm prior + observed improvement rate + UCB exploration bonus − expected compute.
 An arm that fails to improve `arm_patience` times in a row is parked, and it's unparked when the global
-best moves (new evidence). Identical specs are never run twice (fingerprints). Failures are remembered and
+best moves (new evidence). Ensembles are cheap and never parked; each variant re-runs after `ensemble_every` new
+models. A run counts as improved when its gain exceeds the noise of the per-fold differences to the previous best
+(`min_improvement: auto`), or a fixed amount if you set a number under `loop:`. Identical specs are never run twice (fingerprints). Failures are remembered and
 not retried unless you `exp requeue` them. Exploratory arms are capped at `exploration_budget`.
 
 ## Agent control interface (Claude Code, Devin, MCP)
@@ -297,13 +303,19 @@ credentials mounted.
 - Files are built from test predictions in the exact sample-submission layout: column names and order,
   id order, row count, labels mapped back to original values (e.g. `True`/`False`), class probabilities
   normalized. They are validated before queueing.
-- Submissions that are nearly identical to an earlier one (correlation ≥ 0.9995, or label agreement) are refused unless you pass `--force`.
+- Submissions that repeat an earlier one are refused unless you pass `--force`: correlation ≥ 0.99999 or the same
+  ranking for probabilities, ≥ 0.9995 for values and label agreement. Strong models and their blends correlate far
+  above 0.9995 while their AUC still differs, so probabilities need the tighter limit.
 - Daily usage is counted per UTC day from both the local records and Kaggle's own list, so manual website
   submissions also count. Limit = min(Kaggle limit, optional `submission_budget`).
 - **Approval**: `submit approve` needs an interactive terminal (or the dashboard button), so automated agents cannot approve. In a Claude Code cloud session you approve in the chat instead (see "Cloud sessions").
 - **Autonomous mode** is per competition and opt-in:
   `rules set --automated-submissions allowed` then `autosubmit enable --max-daily 2 --i-authorize`.
-  The daemon then submits only when a new best CV beats the best submitted CV, within that budget.
+  The daemon then checks every `check_minutes` for the best model not submitted yet and sends it if its CV beats
+  the best submitted CV by `min_improvement` (0.00001), within that budget. It keeps `min_gap_minutes` (120) between
+  submissions and one slot free until 18:00 UTC, and relaxes both as midnight or the deadline approaches. Models that
+  find the budget spent go out the next day. Models you rejected or have pending are never sent. Override any
+  `autosubmit:` default from `config/defaults.yaml` in the competition's `competition.yaml`.
 - Code competitions, disabled submissions, or not having joined the competition block API submission.
   Simulated submissions (local data source) are labelled as simulated and never touch Kaggle.
 
@@ -334,11 +346,11 @@ before each dispatch.
 | GPU / CPU slots | 1 / 1 | one GPU-heavy job at a time; boosting libraries already use all cores |
 | max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5 |
 | loop budget | 24 h / 200 experiments | |
-| improvement threshold | 0.0002 × max(1, \|best\|) | scale-aware "real" gain |
+| improvement threshold | auto: 1 standard error of the paired fold differences, at least 0.001% of the score | follows the data's noise |
 | arm patience | 3 | |
-| stop after no improvement | 25 experiments | |
+| stop after no improvement | 60 experiments of this run | |
 | Optuna | 40 trials / 30 min per tune | |
-| submissions | approval required; duplicate corr 0.9995 | |
+| submissions | approval required; duplicate corr 0.9995 (probabilities 0.99999) | |
 
 ## Project layout
 
@@ -349,9 +361,9 @@ core/                  settings, workspace, compliance gates, resources/GPU, pro
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
 models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), vision (PyTorch)
-experiments/           specs, features, trainer, tuning, ensembling, service, scheduler daemon, custom code gate
+experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
-submissions/           builder/validator, manager (approval, budget, dedupe, scoring)
+submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy
 tracking/              SQLite store, Markdown report
 dashboard/             Streamlit app
 tests/                 pytest suite (mock data + mocked Kaggle API; no credentials)
@@ -370,8 +382,20 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   values), `categorical_combos` (pairwise combinations of low-cardinality columns).
 - `"n_seeds": N` trains N seeds per fold and averages them. The heuristic agent refits its best three
   configurations this way once an ensemble exists.
-- `ensemble --method stack` fits a logistic (or ridge) meta-model on members' logits with nested CV, next to
-  the existing hill-climbing blend.
+- `feature_params` for target encodings (binary and regression, out-of-fold; `te_columns` cells above 5,000 rows share one in-fold value):
+
+  | key | default | meaning |
+  |---|---|---|
+  | `te_columns` | none | exact values of any raw column, or combinations: `["Age", "Age+City", "A+B+C"]` |
+  | `te_smoothing` | 20 | one strength, or up to four (one feature each) |
+  | `te_stats` | mean | add `"count"` for value frequencies |
+  | `te_n_pairs`, `te_pair_columns` | 12, all columns | for the `te_pairs` recipe, which picks interacting pairs inside each training fold |
+
+- Ensemble spec fields: `members` (used exactly as listed) or `top_k` for an automatic, family-diverse pick;
+  `max_corr` (0.9999, automatic picks only); `method` `hill_climb`, `mean`, `rank_mean` or `stack`; `space` `prob`,
+  `logit` or `rank`; `allow_negative` for small negative hill-climbing weights in logit space. `stack` is a logistic
+  (or ridge) model on members' logits, shrunk towards their average, with the strength chosen inside the nested CV.
+  CLI: `ensemble --method hill_climb --space logit --allow-negative --top-k 40`.
 
 ## Limitations and next steps
 

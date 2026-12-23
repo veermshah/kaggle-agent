@@ -210,7 +210,7 @@ class HeuristicAgent:
                 spec = {"kind": "train", "model": fam_best["model"], "params": self._carry(fam_best["params"]),
                         "features": top["features"], "feature_params": top["feature_params"],
                         "target_transform": top["target_transform"], "seed": fam_best["seed"], **self._base(top)}
-                out.append((Proposal(spec, f"The features of exp {top['id']} {top['features']} suit {top['model']}; they may also "
+                out.append((Proposal(spec, f"The features of exp {top['id']} {top['features']} suit {top['model']}; they may "
                                            f"lift {fam_best['model']} ({fam_best['cv_score']:.6f}) and diversify the "
                                            "ensemble.", f"revisit:{fam_best['model']}", parent_id=fam_best["id"]),
                             secs.get(fam_best["model"], default_secs)))
@@ -254,13 +254,13 @@ class HeuristicAgent:
     def _ensemble_proposals(ctx: ResearchContext, best: dict[str, Any], seed: int) -> list[Proposal]:
         rank_metric = ctx.metric == "roc_auc" and ctx.task_type == "binary"
         base = {"kind": "ensemble", "seed": seed}
-        climb = {**base, "method": "hill_climb", "allow_negative": True, "top_k": 30}
+        climb = {**base, "method": "hill_climb", "allow_negative": True, "top_k": 40}
         if ctx.task_type != "regression":
             climb["space"] = "logit"
         out = [Proposal(climb, f"A hill-climbed blend of diverse models, small negative weights allowed, beats the "
                                f"best single model ({best['cv_score']:.6f}) because their errors differ.",
                         "ensemble:hill_climb_signed"),
-               Proposal({**base, "method": "stack", "top_k": 40},
+               Proposal({**base, "method": "stack", "top_k": 60},
                         "A regularized linear meta-model on the members' logits (fit in nested CV) uses many "
                         "correlated members at once and beats a sparse blend.", "stack:linear")]
         if rank_metric:
