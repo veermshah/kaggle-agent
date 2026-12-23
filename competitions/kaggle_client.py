@@ -32,6 +32,7 @@ class KaggleClient(Protocol):
     def download(self, slug: str, dest: Path) -> list[Path]: ...
     def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]: ...
     def submissions(self, slug: str) -> list[dict[str, Any]]: ...
+    def leaderboard_position(self, slug: str) -> dict[str, Any]: ...
 
 
 def safe_extract(archive: Path, dest: Path) -> list[Path]:
@@ -110,17 +111,26 @@ class KaggleApiClient:
                 raise KaggleAuthError("Kaggle rejected the credentials (401). Regenerate your API token.") from exc
             raise KaggleError(f"Kaggle API call failed: {text}") from exc
 
-    def competition_metadata(self, slug: str) -> dict[str, Any]:
+    def _find(self, slug: str):
         resp = self._call(self.api.competitions_list, search=slug, page_size=50)
-        comps = getattr(resp, "competitions", None) or []
-        match = None
-        for comp in comps:
+        for comp in getattr(resp, "competitions", None) or []:
             ref = str(getattr(comp, "ref", "") or "")
             if ref.rstrip("/").split("/")[-1] == slug:
-                match = comp
-                break
-        if match is None:
-            raise KaggleError(f"Competition '{slug}' not found via the Kaggle API search.")
+                return comp
+        raise KaggleError(f"Competition '{slug}' not found via the Kaggle API search.")
+
+    def leaderboard_position(self, slug: str) -> dict[str, Any]:
+        """Our rank, the number of teams and the leader's score (read-only; None where Kaggle gives nothing)."""
+        comp = self._find(slug)
+        try:
+            top = self._call(self.api.competition_leaderboard_view, slug) or []
+        except KaggleError:   # e.g. a hidden leaderboard; rank and team count are still worth having
+            top = []
+        return {"rank": getattr(comp, "user_rank", None) or None, "teams": getattr(comp, "team_count", None) or None,
+                "leader_score": _to_float(getattr(top[0], "score", None)) if top else None}
+
+    def competition_metadata(self, slug: str) -> dict[str, Any]:
+        match = self._find(slug)
         return {
             "slug": slug,
             "title": getattr(match, "title", slug),
@@ -242,6 +252,9 @@ class LocalDirectoryClient:
 
     def submissions(self, slug: str) -> list[dict[str, Any]]:
         return list(reversed(self._read_log()))
+
+    def leaderboard_position(self, slug: str) -> dict[str, Any]:
+        return {"rank": None, "teams": None, "leader_score": None}   # nobody else competes in a local folder
 
     def _score(self, file_path: Path) -> float | None:
         meta = self._meta()
