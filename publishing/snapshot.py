@@ -347,7 +347,7 @@ def _agent(comps: list[dict[str, Any]], tracker: Tracker, live: list[tuple[dict,
     done = [(parse_time(e["finished_at"]), c) for c, e in exps if parse_time(e["finished_at"])]
     if live:
         state, since = "training", min(filter(None, (parse_time(e["started_at"]) for _, e in live)), default=None)
-        comp, e = min(live, key=lambda ce: (ce[1]["resource"] != "gpu", ce[1]["id"]))
+        comp, e = live[0]
         key, title = model_key(e["model_family"], e["kind"]), comp["public"]["title"]
         headline = {"ensemble": f"Blending models for {title}",
                     "tune": f"Searching for better {model_label(key)} settings on {title}",
@@ -414,10 +414,12 @@ def build_snapshot(tracker: Tracker, root: Path, *, machine: dict[str, Any] | No
         activity += _activity(comp, tracker, row["created_at"])
 
     exps = sorted(((c, e) for c in comps for e in c["exps"]), key=lambda ce: ce[1]["id"], reverse=True)
-    live = [(c, e) for c, e in exps if e["status"] == "running"]
+    order = {"live": 0, "practice": 1, "finished": 2}
+    # The site features the first job and the headline names it, so the order is decided once, here.
+    live = sorted(((c, e) for c, e in exps if e["status"] == "running"),
+                  key=lambda ce: (order[ce[0]["public"]["status"]], ce[1]["resource"] != "gpu", ce[1]["id"]))
     family = {e["id"]: model_key(e["model_family"], e["kind"]) for _, e in exps}
     subs = sorted(((c, s) for c in comps for s in c["subs"]), key=lambda cs: cs[1]["id"], reverse=True)
-    order = {"live": 0, "practice": 1, "finished": 2}
     comps_public = sorted((c["public"] for c in reversed(comps)), key=lambda c: order[c["status"]])
     return {
         "v": 1, "generated_at": t.isoformat(timespec="seconds"),

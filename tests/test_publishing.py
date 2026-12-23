@@ -236,6 +236,16 @@ def test_running_progress_and_eta(add_comp, add_exp, snap):
     assert doc["agent"]["headline"] == "Training a CatBoost model on Predicting Employee Attrition"
 
 
+def test_headline_names_the_first_running_job(add_comp, add_exp, snap):
+    add_comp()
+    live = dict(status="running", started_at=at(-1), heartbeat_at=time.time(), pid=os.getpid())
+    add_exp(**live, resource="cpu", spec={"kind": "train", "model": "rf"})
+    add_exp(**live, resource="gpu", spec={"kind": "train", "model": "catboost"})
+    doc = snap()
+    assert [r["model"] for r in doc["running"]] == ["catboost", "rf"]
+    assert doc["agent"]["headline"].startswith("Training a CatBoost model") and "plus 1 more" in doc["agent"]["headline"]
+
+
 def test_thinking_while_a_daemon_or_research_session_lives(add_comp, tracker, snap):
     ws = add_comp()
     now = time.time()

@@ -117,8 +117,9 @@ function CompetitionPanel({
           <Deadline competition={c} /> {c.task && taskText[c.task]}
         </p>
         <p>
-          Scored by <strong>{c.metric.label}</strong>. {c.metric.explain}{" "}
-          {c.metric.direction === "maximize" ? "Higher is better." : "Lower is better."}
+          Scored by <strong>{c.metric.label}</strong>. {c.metric.explain}
+          {!/(higher|lower) is better/i.test(c.metric.explain ?? "") &&
+            (c.metric.direction === "maximize" ? " Higher is better." : " Lower is better.")}
         </p>
         <p>
           <a href={c.url}>See this competition on Kaggle</a>
@@ -236,6 +237,8 @@ function Scores({ competition: c }: { competition: Competition }) {
               {isBetter(c.leader_score, mine, c.metric.direction)
                 ? `The agent is ${formatScore(Math.abs(c.leader_score - mine))} behind first place.`
                 : "The agent has the best score."}
+              {c.status === "practice" && c.leader_score === (c.metric.direction === "minimize" ? 0 : 1) &&
+                " A perfect score here almost always means looking up the answers, which are public."}
             </p>
           )}
         </>

@@ -28,8 +28,8 @@ export function AnswerSheet({ snapshot, unreachable }: { snapshot: Snapshot | nu
     );
   }
 
-  const jobs = [...snapshot.running].sort((a, b) => Number(b.resource === "gpu") - Number(a.resource === "gpu"));
-  const [main, ...others] = jobs;
+  // The agent sends the job its headline names first.
+  const [main, ...others] = snapshot.running;
   const offline = state === "offline";
 
   return (
