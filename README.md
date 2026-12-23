@@ -41,7 +41,7 @@ python -m pytest tests    # ~3 minutes, no credentials needed
 `--system-site-packages` lets the venv reuse an already-installed CUDA build of PyTorch. If you have none,
 install one that matches your driver (e.g. `pip install torch --index-url https://download.pytorch.org/whl/cu128`
 for RTX 50-series). PyTorch is needed for
-the neural tabular families (`realmlp`, `tabm`) and the vision adapter; everything else runs without it.
+the neural tabular families (`realmlp`, `tabm`, `gentf`) and the vision adapter; everything else runs without it.
 
 ### macOS and Linux
 
@@ -181,7 +181,7 @@ run `python main.py resume`.
 
 | arm | what it does |
 |---|---|
-| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), plus RealMLP and TabM when PyTorch sees a CUDA GPU |
+| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), GLMBoost (binary / regression, 5,000+ rows), plus RealMLP and TabM when PyTorch sees a CUDA GPU; on binary tasks with 20,000+ rows then GenTF, a generative transformer (~45 min for 700k rows x 27 features) |
 | `tune:<family>` | Optuna TPE + median pruning on the two strongest families and the best neural one, which gets fewer, longer trials (study persisted, resumable, warm-started) |
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
 | `target:` | log1p target for skewed non-negative regression targets |
@@ -351,7 +351,7 @@ human confirmation for `validation reset`, `cleanup` and code approval; detailed
 ## Resources (tuned for an RTX 5070 Ti, 16 GB)
 
 `python main.py gpu` probes real GPU support once and caches it. On this machine, XGBoost (CUDA) and CatBoost
-(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP and TabM always use the GPU when
+(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP, TabM and GenTF always use the GPU when
 PyTorch has CUDA; without it they only run on up to 20,000 rows and are not proposed automatically. GPU is used automatically for GPU-capable families
 when train has ≥ `gpu_min_rows` rows (smaller data is faster on CPU). Workers record peak RSS and GPU memory,
 heartbeat to the DB, and release VRAM by exiting. The vision adapter uses bf16 autocast and channels-last.
@@ -365,7 +365,7 @@ before each dispatch.
 | folds / seed | 5 / 42 | standard bias–variance trade-off |
 | holdout | 10% if ≥2000 rows | detects selection overfitting without starving small datasets |
 | GPU / CPU slots | 1 / 1 | one GPU-heavy job at a time; boosting libraries already use all cores |
-| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5 |
+| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5; `gentf` gets 4 h per seed (`resources.max_seconds_by_model`) |
 | loop budget | 24 h / 200 experiments | |
 | improvement threshold | auto: 1 standard error of the paired fold differences, at least 0.001% of the score | follows the data's noise |
 | arm patience | 3 | |
@@ -381,7 +381,7 @@ config/                defaults.yaml (+ optional local.yaml)
 core/                  settings, workspace, compliance gates, resources/GPU, process control, versioning
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
-models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), neural nets (RealMLP/TabM), vision (PyTorch)
+models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF), vision (PyTorch)
 experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy
@@ -412,6 +412,15 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   | `te_smoothing` | 20 | one strength, or up to four (one feature each) |
   | `te_stats` | mean | add `"count"` for value frequencies |
   | `te_n_pairs`, `te_pair_columns` | 12, all columns | for the `te_pairs` recipe, which picks interacting pairs inside each training fold |
+
+  Wherever a column name goes, a digit key of a numeric column works too: `floor(A)`, `digit(A)` (first decimal),
+  `bin20(A)` (quantile bins), `lead2(A)` and `last1(A)` (first / last digits), e.g. `["floor(A)+floor(B)", "digit(A)"]`.
+
+- The `glmboost` family suits near-additive synthetic data: a logistic (or ridge) regression on nested encodings
+  of every value, integer part, digit and the best coarse pairs, then 4-leaf trees that start from its margin. It makes
+  all encodings itself, so it needs no features. Params: LightGBM's, plus `booster` (`lgbm`, or `xgb` for the GPU),
+  `n_pairs`, `te_smoothing`, `glm_c` / `glm_alpha`, `pairs_to_trees`, `n_inner`, and `early_stopping: false` for a
+  fixed `n_estimators`. When interactions dominate, raise `num_leaves` or stay with a normal GBDT.
 
 - Ensemble spec fields: `members` (used exactly as listed) or `top_k` for an automatic, family-diverse pick;
   `max_corr` (0.9999, automatic picks only); `method` `hill_climb`, `mean`, `rank_mean` or `stack`; `space` `prob`,

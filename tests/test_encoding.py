@@ -5,7 +5,8 @@ import pytest
 from sklearn.model_selection import KFold
 
 from experiments import service
-from experiments.encoding import EncodingPlan, combine, encode_codes, factorize, inner_folds, rank_pairs, split_key
+from experiments.encoding import (EncodingPlan, combine, encode_codes, factorize, inner_folds, numeric_part, parse_part,
+                                  rank_pairs, split_key)
 from experiments.features import build_features
 from experiments.spec import SpecError, fingerprint, normalize_spec
 from experiments.trainer import cross_validate, load_context
@@ -158,3 +159,58 @@ def test_te_pairs_recipe_runs(make_comp):
     ctx = load_context(make_comp("regression"))
     spec = normalize_spec({"model": "lgbm", "features": ["te_pairs"], "feature_params": {"te_n_pairs": 3}})
     assert np.isfinite(cross_validate(ctx, spec, FAST).cv_score)
+
+
+# Digit keys: floor(), digit(), binN(), leadN(), lastN()
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_numeric_parts(dtype):
+    x = np.round(np.arange(-20, 1000) / 10, 1).astype(dtype)
+    tenths = np.round(x.astype("float64") * 10).astype(int)
+    np.testing.assert_array_equal(numeric_part(x, "floor"), tenths // 10)
+    np.testing.assert_array_equal(numeric_part(x, "digit"), tenths % 10)
+    income = np.array([6472, 12345, 7, 99.9, np.nan], dtype=dtype)
+    np.testing.assert_array_equal(numeric_part(income, "lead", 2), [6400, 12000, 7, 99, np.nan])
+    np.testing.assert_array_equal(numeric_part(income, "last", 1), [2, 5, 7, 9, np.nan])
+    bins = numeric_part(np.append(np.arange(1000.0), np.nan), "bin", 10)
+    assert np.isnan(bins[-1]) and set(np.bincount(bins[:-1].astype(int))) == {100}
+
+
+def test_digit_key_names():
+    assert parse_part("bin20(Flight Distance)") == ("bin", 20, "Flight Distance")
+    assert parse_part("lead(x)") == ("lead", 2, "x") and parse_part("floor(x)") == ("floor", None, "x")
+    for bad in ("x", "sqrt(x)", "floor3(x)", "bin1(x)", "lead0(x)"):
+        assert parse_part(bad) is None
+    assert split_key("floor(a)+digit(b)+c", ["a", "b", "c"]) == ["floor(a)", "digit(b)", "c"]
+    assert split_key("floor(a)", ["floor(a)", "a"]) == ["floor(a)"]
+    with pytest.raises(ValueError, match="unknown"):
+        split_key("floor(zzz)", ["a"])
+
+
+def test_digit_keys_leave_older_fingerprints_alone():
+    """Values from the commit before digit keys existed: old experiments must still count as duplicates."""
+    specs = [{"model": "lgbm"},
+             {"model": "lgbm", "feature_params": {"te_columns": ["b", "a", "a+b"], "te_smoothing": [5, 100],
+                                                  "te_stats": ["count"]}},
+             {"model": "xgb", "features": ["te_pairs", "target_encoding"], "n_seeds": 3,
+              "feature_params": {"te_n_pairs": 8, "te_pair_columns": ["a", "b", "c"]}}]
+    assert [fingerprint(normalize_spec(s)) for s in specs] == ["d363db6d3f5c6b88", "1f53e90e1d4e0354",
+                                                               "34f124df8272d85d"]
+
+
+def test_digit_keys_in_te_columns_and_te_pairs(make_comp, tracker):
+    ws = make_comp("binary", n_train=2500)
+    ctx = load_context(ws)
+    params = {"te_columns": ["floor(num_0)+floor(num_1)", "digit(num_0)", "bin5(num_1)+cat_a"],
+              "te_pair_columns": ["floor(num_0)", "bin4(num_1)", "cat_b"], "te_n_pairs": 2}
+    enc = build_features(ctx.data, ["te_pairs"], params).encoding
+    assert enc.keys == params["te_columns"]
+    raw = pd.concat([ctx.data.train, ctx.data.test], ignore_index=True)["num_0"]
+    same = pd.Series(enc.codes["digit(num_0)"]).groupby(numeric_part(raw, "digit")).nunique()
+    assert (same == 1).all()
+    spec = normalize_spec({"model": "lgbm", "features": ["te_pairs"], "feature_params": params}, "binary")
+    assert np.isfinite(cross_validate(ctx, spec, FAST).cv_score)
+    with pytest.raises(service.ExperimentError, match="Unknown column"):
+        service.queue_experiment(ws, tracker, {"model": "lgbm", "feature_params": {"te_columns": ["floor(Typo)"]}}, "x")
+    with pytest.raises(ValueError, match="numeric column"):
+        build_features(ctx.data, [], {"te_columns": ["floor(cat_a)"]})

@@ -49,9 +49,16 @@ def request_stop(ws: Workspace, now: bool = False) -> None:
 
 def daemon_state(ws: Workspace) -> dict[str, Any] | None:
     path = ws.root / "daemon.json"
-    if not path.exists():
-        return None
-    state = json.loads(path.read_text())
+    for attempt in range(20):
+        try:
+            state = json.loads(path.read_text())
+            break
+        except FileNotFoundError:
+            return None
+        except (ValueError, PermissionError):       # the daemon is rewriting it right now
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
     state["alive"] = PidLock(ws.root / "daemon.lock").owner() is not None
     return state
 
@@ -115,6 +122,11 @@ class Scheduler:
         if resource == "gpu":
             return gpu_threads
         return max(1, (cpus - (gpu_threads if self.slots["gpu"] else 0)) // max(1, self.slots["cpu"]))
+
+    def _default_seconds(self, spec: dict[str, Any]) -> float:
+        """The usual limit, or the model's own one per seed when that is longer (config: max_seconds_by_model)."""
+        own = (self.settings["resources"].get("max_seconds_by_model") or {}).get(spec.get("model"), 0)
+        return max(self.default_max_seconds, float(own) * int(spec.get("n_seeds", 1)))
 
     def _write_state(self, status: str) -> None:
         state = {
@@ -229,10 +241,18 @@ class Scheduler:
                 f"no improvement in the last {self.loop['stop_after_no_improvement']} experiments")
             return 0
         n = int(self.loop.get("proposals_per_round", 3))
-        queued = 0
         gpu_busy = any(r.resource == "gpu" for r in self.running.values())
-        proposals = (self.agent.propose(ctx, n, gpu_busy=gpu_busy) if hasattr(self.agent, "fallback")
-                     else self.agent.propose(ctx, n))
+        fallback = getattr(self.agent, "fallback", None)
+        queued = self._queue(self.agent.propose(ctx, n, gpu_busy=gpu_busy) if fallback else self.agent.propose(ctx, n))
+        if not queued and fallback:
+            queued = self._queue(fallback.propose(ctx, n))      # an LLM that repeats itself must not end the run
+        self.exhausted = queued == 0
+        if self.exhausted:
+            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
+        return queued
+
+    def _queue(self, proposals: list) -> int:
+        queued = 0
         for prop in proposals:
             try:
                 out = queue_experiment(self.ws, self.tracker, prop.spec, prop.hypothesis, arm=prop.arm,
@@ -242,9 +262,6 @@ class Scheduler:
                 continue
             if not out["duplicate"] and out["status"] == "queued":
                 queued += 1
-        self.exhausted = queued == 0
-        if self.exhausted:
-            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
         return queued
 
     def dispatch(self) -> None:
@@ -256,8 +273,10 @@ class Scheduler:
                     break  # another daemon owns the GPU
                 exp = self.tracker.claim_next(self.ws.slug, resource)
                 if exp is None:
+                    if resource == "gpu" and not any(r.resource == "gpu" for r in self.running.values()):
+                        self.gpu_lock.release()     # nothing to run on it: leave the GPU to other daemons
                     break
-                max_seconds = float(exp["spec"].get("max_seconds") or self.default_max_seconds)
+                max_seconds = float(exp["spec"].get("max_seconds") or self._default_seconds(exp["spec"]))
                 if exp["kind"] == "tune":
                     max_seconds = max(max_seconds, float(exp["spec"].get("timeout", 0)) * 1.5 + 600)
                 proc = spawn_worker(["worker", "--exp-id", str(exp["id"])],

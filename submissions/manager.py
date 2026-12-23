@@ -2,20 +2,23 @@
 
 Daily usage is counted per UTC day (Kaggle's reset) from both our records and, for real competitions, the
 submissions Kaggle reports, so submissions made by hand on the website also count against the budget.
+
+An upload can fail after Kaggle has accepted the file. Such a submission is `uncertain`: it counts as sent (budget,
+best submitted score, duplicates) until Kaggle's own list, searched for our [ka:N] tag, settles it.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
-from competitions.kaggle_client import KaggleClient, KaggleError
+from competitions.kaggle_client import KaggleClient, KaggleError, NotSubmittedError
 from competitions.onboarding import client_for
 from core.compliance import submission_violations
 from core.settings import load_settings
@@ -27,7 +30,9 @@ from tracking.db import Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.submissions")
 
-USED_STATUSES = ("submitting", "submitted", "scored")
+UNSETTLED = ("submitting", "uncertain")     # sent or not? Kaggle's list decides
+USED_STATUSES = UNSETTLED + ("submitted", "scored")
+SETTLE_MINUTES = 15         # a submission Kaggle still does not list after this long never arrived
 MAX_ERRORS = 2              # autonomous attempts per experiment before it is left to a human
 MAX_CANDIDATES = 3          # experiments tried per check when the best ones turn out to be duplicates
 
@@ -38,6 +43,12 @@ def _today() -> str:
 
 def _tag(sub_id: int) -> str:
     return f"[ka:{sub_id}]"
+
+
+def _match(sub: dict[str, Any], remote: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Our submission in Kaggle's list, by the tag in its description or by its reference."""
+    return next((r for r in remote if _tag(sub["id"]) in (r.get("description") or "")
+                 or (sub["kaggle_ref"] and r.get("ref") == sub["kaggle_ref"])), None)
 
 
 class SubmissionManager:
@@ -54,23 +65,37 @@ class SubmissionManager:
         return self._client
 
     # Budget
-    def usage_today(self, autonomous: bool = False) -> dict[str, Any]:
-        today = _today()
-        local = [s for s in self.tracker.list_submissions(self.ws.slug, USED_STATUSES)
-                 if (s["submitted_at"] or "").startswith(today)]
-        remote_count = None
+    def _remote(self) -> list[dict[str, Any]] | None:
+        """Everything Kaggle has from us, or None when it cannot be asked."""
         try:
-            remote_count = sum(1 for s in self.client.submissions(self.ws.slug) if (s.get("date") or "").startswith(today))
+            return self.client.submissions(self.ws.slug)
         except Exception as exc:  # offline or auth problems should not hide the local count
             log.warning("could not list remote submissions: %s", exc)
-        used = max(len(local), remote_count or 0)
+            return None
+
+    @staticmethod
+    def _used_today(rows: list[dict[str, Any]], remote: list[dict[str, Any]] | None) -> tuple[int, int, int | None]:
+        """(slots used, ours, reported by Kaggle). Ours that Kaggle does not list yet are added to its count."""
+        today = _today()
+        ours = [s for s in rows if (s["submitted_at"] or "").startswith(today)
+                and (s["status"] in USED_STATUSES or (s["status"] == "error" and s["kaggle_ref"]))]
+        if remote is None:
+            return len(ours), len(ours), None
+        listed = sum(1 for r in remote if (r.get("date") or "").startswith(today))
+        return listed + sum(_match(s, remote) is None for s in ours), len(ours), listed
+
+    def usage_today(self, autonomous: bool = False) -> dict[str, Any]:
+        return self._usage(autonomous, self._remote())
+
+    def _usage(self, autonomous: bool, remote: list[dict[str, Any]] | None) -> dict[str, Any]:
+        used, ours, listed = self._used_today(self.tracker.list_submissions(self.ws.slug), remote)
         kaggle_limit = int(self.config.get("max_daily_submissions") or 5)
         limit = kaggle_limit
         if self.config.get("submission_budget"):
             limit = min(limit, int(self.config["submission_budget"]))
         if autonomous:
             limit = min(limit, int(self.config.get("autosubmit", {}).get("max_daily", 0)))
-        return {"date_utc": today, "used": used, "used_by_agent": len(local), "used_reported_by_kaggle": remote_count,
+        return {"date_utc": _today(), "used": used, "used_by_agent": ours, "used_reported_by_kaggle": listed,
                 "limit": limit, "kaggle_limit": kaggle_limit, "remaining": max(0, limit - used)}
 
     # Duplicate detection
@@ -149,26 +174,39 @@ class SubmissionManager:
         problems = submission_violations(self.config, autonomous)
         if problems:
             raise SubmissionError("Submission not allowed: " + "; ".join(problems))
-        usage = self.usage_today(autonomous)
+        remote = self._remote()
+        if remote is None and autonomous:       # submissions made by hand would go uncounted
+            raise SubmissionError("Kaggle's submission list is unavailable, so today's count cannot be checked")
+        usage = self._usage(autonomous, remote)
         if usage["remaining"] <= 0:
             raise SubmissionError(f"Daily submission budget exhausted ({usage['used']}/{usage['limit']} used today, "
                                   "resets 00:00 UTC). Submission stays pending.")
         with open(sub["file_path"], "rb") as fh:
             if hashlib.sha256(fh.read()).hexdigest() != sub["file_sha256"]:
                 raise SubmissionError("Submission file changed after it was prepared; prepare it again")
-        self.tracker.update_submission(sub_id, status="submitting", approved_by=approver, submitted_at=utcnow())
+        if not self.tracker.claim_submission(sub_id, lambda rows: self._used_today(rows, remote)[0] < usage["limit"],
+                                             approved_by=approver, submitted_at=utcnow()):
+            raise SubmissionError(f"Submission {sub_id} was taken, or the last slot of today used, by another process")
         try:
             resp = self.client.submit(self.ws.slug, sub["file_path"], f"{sub['message']} {_tag(sub_id)}")
-        except KaggleError as exc:
+        except NotSubmittedError as exc:
             self.tracker.update_submission(sub_id, status="error", error=str(exc))
             self.tracker.log_event(self.ws.slug, "submission_error", f"submission {sub_id}: {exc}")
             raise SubmissionError(f"Kaggle rejected the submission: {exc}") from exc
+        except Exception as exc:
+            self.tracker.update_submission(sub_id, status="uncertain", error=str(exc))
+            self.tracker.log_event(self.ws.slug, "submission_uncertain", f"submission {sub_id}: {exc}")
+            raise SubmissionError(f"The upload failed and may or may not have reached Kaggle: {exc}. It counts as sent "
+                                  "until `submit refresh` finds out.") from exc
         self.tracker.update_submission(sub_id, status="submitted", kaggle_ref=resp.get("ref"))
         self.tracker.log_event(self.ws.slug, "submitted", f"submission {sub_id} by {approver}"
                                + (" (SIMULATED)" if self.client.simulated else ""))
         out = {"submission_id": sub_id, "status": "submitted", "kaggle_ref": resp.get("ref"),
                "simulated": self.client.simulated, "kaggle_message": resp.get("message")}
-        out.update(self.refresh().get(str(sub_id), {}))
+        try:
+            out.update(self.refresh().get(str(sub_id), {}))
+        except KaggleError as exc:      # it was sent; only its score is not known yet
+            log.warning("could not fetch the score yet: %s", exc)
         return out
 
     def reject(self, sub_id: int, reason: str = "") -> dict[str, Any]:
@@ -179,16 +217,23 @@ class SubmissionManager:
         return {"submission_id": sub_id, "status": "rejected"}
 
     def refresh(self) -> dict[str, Any]:
-        pending = self.tracker.list_submissions(self.ws.slug, "submitted")
+        pending = self.tracker.list_submissions(self.ws.slug, UNSETTLED + ("submitted",))
         if not pending:
             return {}
         remote = self.client.submissions(self.ws.slug)
         updates = {}
         for sub in pending:
-            match = next((r for r in remote if _tag(sub["id"]) in (r.get("description") or "")
-                          or (sub["kaggle_ref"] and r.get("ref") == sub["kaggle_ref"])), None)
+            match = _match(sub, remote)
             if not match:
+                sent = parse_utc(sub["submitted_at"])
+                if sub["status"] in UNSETTLED and sent \
+                        and datetime.now(timezone.utc) - sent > timedelta(minutes=SETTLE_MINUTES):
+                    self.tracker.update_submission(sub["id"], status="error", error="never reached Kaggle")
+                    updates[str(sub["id"])] = {"status": "error", "error": "never reached Kaggle"}
                 continue
+            if sub["status"] in UNSETTLED:
+                self.tracker.update_submission(sub["id"], status="submitted", kaggle_ref=match.get("ref"), error=None)
+                updates[str(sub["id"])] = {"status": "submitted"}
             status = (match.get("status") or "").lower()
             if status == "complete":
                 self.tracker.update_submission(sub["id"], status="scored", public_score=match.get("public_score"),
@@ -224,6 +269,8 @@ class SubmissionManager:
 
     def _hold_reason(self, now: datetime) -> str | None:
         usage = self.usage_today(autonomous=True)
+        if usage["used_reported_by_kaggle"] is None:
+            return "Kaggle's submission list is unavailable"
         sent = [parse_utc(s["submitted_at"]) for s in self.tracker.list_submissions(
             self.ws.slug, USED_STATUSES + ("error",)) if s["submitted_at"]]       # failed attempts back off too
         return pacing_hold(now, usage["remaining"], usage["limit"], max(sent, default=None),

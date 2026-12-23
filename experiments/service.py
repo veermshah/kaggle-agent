@@ -18,8 +18,9 @@ from core.versioning import code_version
 from core.workspace import Workspace
 from evaluation.metrics import get_metric
 from experiments.custom_code import CustomCodeError, declared_requirements
+from experiments.encoding import base_column, known_part
 from experiments.spec import SpecError, fingerprint, normalize_spec, resolve_resource
-from models.neural import NEURAL_FAMILIES
+from models.neural import TORCH_FAMILIES
 from tracking.db import Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.service")
@@ -45,7 +46,7 @@ def auto_members(tracker: Tracker, ws: Workspace, top_k: int) -> list[int]:
     strongest = sorted(rows, key=lambda e: e["cv_score"], reverse=maximize)[:top_k]
     pool = {e["id"] for e in diverse_order(rows, maximize)[: top_k * 2]} | {e["id"] for e in strongest}
     # Neural nets make different errors from GBDTs, so the best of each joins even when it scores lower.
-    for name in NEURAL_FAMILIES:
+    for name in TORCH_FAMILIES:
         own = [e for e in rows if e["model_family"] == name]
         if own:
             pool.add((max if maximize else min)(own, key=lambda e: e["cv_score"])["id"])
@@ -58,8 +59,8 @@ def _check_te_columns(ws: Workspace, spec: dict[str, Any], config: dict[str, Any
     params = spec.get("feature_params") or {}
     known = {c for cols in config["features"].values() for c in cols}
     for key in [*params.get("te_columns", []), *params.get("te_pair_columns", [])]:
-        parts = [key] if key in known else [p.strip() for p in key.split("+")]
-        bad = [p for p in parts if p not in known and "_" not in p]
+        parts = [key] if known_part(key, known) else [p.strip() for p in key.split("+")]
+        bad = [p for p in parts if not known_part(p, known) and "_" not in base_column(p)]
         if bad:
             raise ExperimentError(f"Unknown column(s) {bad} in feature_params; known columns: {sorted(known)}")
 

@@ -85,6 +85,10 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         if "model" not in spec:
             raise SpecError("train/tune specs need a 'model'")
         get_family(spec["model"])
+        if spec["model"] == "gentf" and task_type not in (None, "binary"):
+            raise SpecError("gentf only supports binary targets")
+        if spec["model"] == "glmboost" and task_type == "multiclass":
+            raise SpecError("glmboost supports binary and regression targets only")
         spec["params"] = _check_params(spec.get("params", {}))
         spec["features"] = validate_recipes(spec.get("features", []))
         spec["feature_params"] = spec.get("feature_params", {})
@@ -154,11 +158,12 @@ def resolve_resource(spec: dict[str, Any], n_rows: int, gpu_caps: dict[str, bool
     if spec["kind"] == "ensemble":
         return "cpu"
     family = FAMILIES[spec["model"]]
-    if spec["model"] in neural.NEURAL_FAMILIES:
+    if spec["model"] in neural.TORCH_FAMILIES:
         return _resolve_neural(spec, n_rows, gpu_caps, settings)
     if spec["device"] == "cpu" or not family.gpu_capable:
         return "cpu"
-    lib = {"xgb": "xgboost", "catboost": "catboost"}.get(spec["model"])
+    booster = spec["params"].get("booster") if spec["model"] == "glmboost" else spec["model"]
+    lib = {"xgb": "xgboost", "catboost": "catboost"}.get(booster)
     if not gpu_caps.get(lib, False):
         return "cpu"
     if spec["device"] == "gpu":

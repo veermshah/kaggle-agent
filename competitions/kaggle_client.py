@@ -24,6 +24,39 @@ class KaggleAuthError(KaggleError):
     pass
 
 
+class NotSubmittedError(KaggleError):
+    """The submission certainly did not reach Kaggle. Any other error while submitting leaves that unknown."""
+
+
+HTTP_TIMEOUT = (15, 180)    # connect, longest silence in seconds
+UPLOAD_FAILED = "Could not submit to competition"   # what the SDK returns, without raising, when the upload fails
+
+
+def _limit_http_waits() -> None:
+    """The Kaggle SDK sends its requests without a timeout, so one dead connection would hang the daemon, the
+    GPU lock included. Give every request in this process that sets no timeout a default one."""
+    from requests.adapters import HTTPAdapter
+    if getattr(HTTPAdapter.send, "_has_default_timeout", False):
+        return
+    send = HTTPAdapter.send
+
+    def send_with_timeout(self, request, stream=False, timeout=None, **kwargs):
+        return send(self, request, stream=stream, timeout=HTTP_TIMEOUT if timeout is None else timeout, **kwargs)
+
+    send_with_timeout._has_default_timeout = True
+    HTTPAdapter.send = send_with_timeout
+
+
+def _refused(exc: BaseException | None) -> bool:
+    """True when Kaggle answered with a 4xx, i.e. it saw the request and turned it down."""
+    while exc is not None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(code, int):
+            return 400 <= code < 500 and code != 408
+        exc = exc.__cause__
+    return False
+
+
 class KaggleClient(Protocol):
     simulated: bool
 
@@ -91,6 +124,7 @@ class KaggleApiClient:
                         "Kaggle credentials not found. Run `kaggle auth login`, set KAGGLE_API_TOKEN, "
                         "or place an API token in ~/.kaggle/access_token (see README)."
                     ) from exc
+            _limit_http_waits()
             self._api = api
         return self._api
 
@@ -163,8 +197,18 @@ class KaggleApiClient:
         return extracted or [p for p in dest.iterdir() if p.is_file()]
 
     def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]:
-        resp = self._call(self.api.competition_submit, str(file_path), message, slug, quiet=True)
-        return {"ref": str(getattr(resp, "ref", "") or ""), "message": getattr(resp, "message", None)}
+        try:
+            resp = self._call(self.api.competition_submit, str(file_path), message, slug, quiet=True)
+        except KaggleError as exc:
+            if isinstance(exc, KaggleAuthError) or _refused(exc):
+                raise NotSubmittedError(str(exc)) from exc
+            raise
+        ref, text = str(getattr(resp, "ref", "") or ""), getattr(resp, "message", None)
+        if text == UPLOAD_FAILED:
+            raise NotSubmittedError("the file upload failed")
+        if not ref:
+            raise KaggleError(f"Kaggle returned no submission reference: {text or 'empty reply'}")
+        return {"ref": ref, "message": text}
 
     def submissions(self, slug: str) -> list[dict[str, Any]]:
         subs = self._call(self.api.competition_submissions, slug, page_size=100) or []

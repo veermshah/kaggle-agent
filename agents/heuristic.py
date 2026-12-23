@@ -21,7 +21,7 @@ from agents.base import Proposal, ResearchContext
 from experiments.features import RECIPES
 from experiments.spec import fingerprint, normalize_spec
 from experiments.tuning import fit_to_space
-from models.neural import NEURAL_FAMILIES, cpu_too_slow, neural_available
+from models.neural import NEURAL_FAMILIES, TORCH_FAMILIES, cpu_too_slow, neural_available
 from models.tabular import baseline_families, get_family
 
 PRIORS = {"baseline": 1.0, "retry": 0.8, "original": 0.8, "ensemble": 0.7, "te": 0.7, "tune": 0.6, "target": 0.6,
@@ -32,6 +32,11 @@ NEVER_PARKED = {"ensemble", "stack", "calibrate", "refine"}
 MAX_BINS = 255          # boosting libraries merge a column's values into this many bins
 MIN_ROWS_PER_VALUE = 5  # rarer values carry no usable target statistics
 NEURAL_SECONDS = 600.0      # assumed cost of a neural experiment before one has run
+# GenTF: measured on an RTX 5070 Ti with 5 folds, holdout and test scoring included. Too slow to tune or vary
+# automatically, so it only gets a baseline and a seed bag.
+GENTF_MIN_ROWS = 20_000
+GENTF_SECONDS_PER_CELL = 1.5e-4
+GENTF_MAX_SECONDS = 7200.0  # not proposed above this estimate
 # Early-stopping metric for neural nets when the competition metric is not their default (AUC / log loss / RMSE).
 NEURAL_ES_METRIC = {("binary", "logloss"): "logloss", ("binary", "accuracy"): "accuracy",
                     ("multiclass", "accuracy"): "accuracy", ("regression", "mae"): "mae"}
@@ -124,8 +129,9 @@ class HeuristicAgent:
         neural_params = {"es_metric": es_metric} if es_metric else {}
         for fam in NEURAL_FAMILIES:
             secs.setdefault(fam, NEURAL_SECONDS)
+        secs.setdefault("gentf", max(120.0, GENTF_SECONDS_PER_CELL * ctx.n_train_rows * ctx.n_features))
 
-        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural):
+        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural, task=ctx.task_type):
             if fam in tried_families:
                 continue
             spec = {"kind": "train", "model": fam, "features": []}
@@ -137,24 +143,33 @@ class HeuristicAgent:
                                        "family and shows whether it suits this data.", f"baseline:{fam}"),
                         secs.get(fam, default_secs)))
 
+        if use_neural and ctx.task_type == "binary" and ctx.n_train_rows >= GENTF_MIN_ROWS \
+                and secs["gentf"] <= GENTF_MAX_SECONDS and tried_families >= set(NEURAL_FAMILIES) \
+                and "gentf" not in tried_families:
+            out.append((Proposal({"kind": "train", "model": "gentf", "features": []},
+                                 "A generative transformer compares how likely each row is under both labels. It never "
+                                 "trains on the label as a target, so its errors differ from the other models and help "
+                                 "a blend.", "baseline:gentf"), secs["gentf"]))
+
         # Retry GPU failures on CPU once.
         for e in ctx.experiments:
-            if e["model"] in NEURAL_FAMILIES and cpu_too_slow(ctx.n_train_rows):
+            if e["model"] in TORCH_FAMILIES and cpu_too_slow(ctx.n_train_rows):
                 continue
             if e["status"] == "failed" and e["error"] and any(s in e["error"].lower() for s in ("cuda", "gpu")):
                 spec = {"kind": e["kind"], "model": e["model"], "features": e["features"],
                         "feature_params": e["feature_params"], "params": e["spec_params"],
                         "target_transform": e["target_transform"], "device": "cpu", "seed": e["seed"] + 1000}
-                out.append((Proposal(spec, f"Experiment {e['id']} failed on GPU ({e['error'][:80]}); the same "
+                out.append((Proposal(spec, f"Experiment {e['id']} failed on the GPU; the same "
                                            "configuration on CPU should run.", f"retry:{e['model']}",
                                      parent_id=e["id"]), secs.get(e["model"], default_secs) * 3))
 
-        fams = ctx.best_by_family
+        fams = {name: e for name, e in ctx.best_by_family.items() if name != "gentf"}
         if len(fams) < 2:
             return out
         ranked = sorted(fams.values(), key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)
         top = ranked[0]
-        best_single = top
+        best_single = max([top, *ctx.best_by_family.values()],
+                          key=lambda e: e["cv_score"] if ctx.metric_obj.greater_is_better else -e["cv_score"])
 
         # Optuna tuning for the two strongest families on their best feature set, plus the best neural family
         # (fewer, longer trials): a tuned net adds more to a blend than a third tuned GBDT.
@@ -339,8 +354,8 @@ class HeuristicAgent:
         singles = [e for e in ctx.succeeded() if e["kind"] != "ensemble"]
         if n <= 0 or len({e["model"] for e in singles}) < 2:
             return []
-        leaders = sorted(ctx.best_by_family.values(), key=lambda e: e["cv_score"],
-                         reverse=ctx.metric_obj.greater_is_better)[:3]
+        leaders = sorted((e for e in ctx.best_by_family.values() if e["model"] != "gentf"),
+                         key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)[:3]
         done = sum(_arm_type(e["arm"]) == "refine" for e in ctx.experiments)
         makers = (self._neighbour, self._subset, self._retune, self._neighbour, self._bigger_bag)
         out: list[Proposal] = []

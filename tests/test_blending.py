@@ -192,3 +192,17 @@ def test_other_tasks_and_a_single_validation_fold(tmp_path):
     one = _ctx(tmp_path / "one", rng.integers(0, 2, 1500), n_folds=1)
     members = _members(one, [1.0, 1.0])
     assert run_ensemble(one, normalize_spec({"kind": "ensemble"}), members)[0].cv_score > members[0]["cv_score"]
+
+
+@pytest.mark.parametrize("method", ["hill_climb", "stack", "mean"])
+def test_rmsle_blends_are_fit_on_logs(tmp_path, method):
+    """Fit on raw values, a few very large targets decide the weights and the blend loses to its best member."""
+    rng = np.random.default_rng(0)
+    logs = rng.normal(12, 1.5, 1500)
+    ctx = _ctx(tmp_path, np.expm1(logs), metric="rmsle", task="regression", n_hold=150)
+    members = [_member(ctx, i, np.expm1(logs + rng.normal(size=1500) * s), family=f)
+               for i, (s, f) in enumerate([(.20, "xgb"), (.21, "lgbm"), (.22, "linear")])]
+    result, info = run_ensemble(ctx, {"kind": "ensemble", "method": method}, members)
+    assert info["space"] == "log"
+    assert result.cv_score < .14 < min(m["cv_score"] for m in members)       # independent errors: 0.21 / sqrt(3)
+    assert (result.test_pred > 0).all()

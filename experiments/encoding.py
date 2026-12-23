@@ -8,6 +8,7 @@ test rows use statistics from the fold's training rows only, so scores stay hone
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -28,6 +29,9 @@ N_INNER = 5
 DENSE_COUNT = 5000
 PAIR_SCREEN_ROWS = 300_000      # rows used to rank candidate pairs inside a fold
 PAIR_SCREEN_COLUMNS = 20        # strongest single columns that are combined into candidate pairs
+# Digit keys: a part of a numeric column, usable wherever a column name is, e.g. "floor(a)+bin10(b)".
+KEY_FUNCTIONS = {"floor": None, "digit": None, "bin": 10, "lead": 2, "last": 1}     # name -> default size
+KEY_PART = re.compile(r"^(floor|digit|bin|lead|last)(\d{0,3})\((.+)\)$")
 
 
 def factorize(s: pd.Series) -> np.ndarray:
@@ -42,10 +46,67 @@ def combine(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return pd.factorize(joint)[0].astype(np.int32)
 
 
+def parse_part(part: str) -> tuple[str, int | None, str] | None:
+    """'bin20(Age)' -> ('bin', 20, 'Age'); None when the text is not a digit key."""
+    m = KEY_PART.match(part)
+    if not m:
+        return None
+    name, size, column = m.group(1), m.group(2), m.group(3).strip()
+    if KEY_FUNCTIONS[name] is None:
+        return None if size else (name, None, column)
+    n = int(size) if size else KEY_FUNCTIONS[name]
+    return (name, n, column) if (2 <= n if name == "bin" else 1 <= n <= 9) else None
+
+
+def base_column(part: str) -> str:
+    """The column a key part reads: 'floor(Age)' -> 'Age', 'Age' -> 'Age'."""
+    parsed = parse_part(part)
+    return parsed[2] if parsed else part
+
+
+def known_part(part: str, columns: Sequence[str]) -> bool:
+    return part in columns or base_column(part) in columns
+
+
+def numeric_part(values: Any, name: str, size: int | None = None) -> np.ndarray:
+    """One part of each number, as floats with NaN for missing values:
+    floor = integer part; digit = first decimal digit; binN = quantile bin out of N; leadN = first N digits
+    with their magnitude (6472 -> 64 hundreds); lastN = last N digits of the integer part.
+
+    Synthetic tables often change their target rate at integers and by decimal digit, which neither the raw number
+    nor its exact value shows directly. The tolerance keeps 5.8 stored as float32 at digit 8, not 7."""
+    x = np.asarray(values, dtype=np.float64)
+    x = np.where(np.isfinite(x), x, np.nan)
+    tol = 1e-6 + 1.2e-7 * np.abs(x)
+    whole = np.floor(x + tol)
+    if name == "floor":
+        return whole
+    if name == "digit":
+        return np.clip(np.floor((x - whole) * 10 + 10 * tol), 0, 9)
+    if name == "last":
+        return np.mod(np.abs(whole), 10.0 ** size)
+    if name == "lead":
+        size_of = np.floor(np.log10(np.maximum(np.abs(whole), 1)) + 1e-12)
+        unit = 10.0 ** np.maximum(size_of - size + 1, 0)
+        return np.floor(whole / unit) * unit
+    if name == "bin":
+        return np.where(np.isnan(x), np.nan, np.searchsorted(bin_edges(x, size), x, side="right"))
+    raise ValueError(f"unknown digit key {name!r}")
+
+
+def bin_edges(x: np.ndarray, n_bins: int) -> np.ndarray:
+    """Inner quantile edges; repeated values collapse, so a skewed column gets fewer bins."""
+    seen = x[np.isfinite(x)]
+    if not len(seen):
+        return np.empty(0)
+    return np.unique(np.quantile(seen, np.arange(1, n_bins) / n_bins, method="higher"))
+
+
 def split_key(key: str, columns: Sequence[str]) -> list[str]:
-    """'A+B' -> ['A', 'B']; an exact column name wins, so a column that contains '+' still works."""
-    parts = [key] if key in columns else [p.strip() for p in key.split("+")]
-    unknown = [p for p in parts if p not in columns]
+    """'A+B' -> ['A', 'B'] and 'floor(A)+B' -> ['floor(A)', 'B']; an exact column name wins, so a column that
+    contains '+' or looks like a digit key still works."""
+    parts = [key] if known_part(key, columns) else [p.strip() for p in key.split("+")]
+    unknown = [p for p in parts if not known_part(p, columns)]
     if unknown:
         raise ValueError(f"te_columns: unknown column(s) {unknown} in {key!r}")
     return parts
