@@ -40,7 +40,8 @@ python -m pytest tests    # ~3 minutes, no credentials needed
 
 `--system-site-packages` lets the venv reuse an already-installed CUDA build of PyTorch. If you have none,
 install one that matches your driver (e.g. `pip install torch --index-url https://download.pytorch.org/whl/cu128`
-for RTX 50-series). PyTorch is only needed for the vision adapter.
+for RTX 50-series). PyTorch is needed for
+the neural tabular families (`realmlp`, `tabm`) and the vision adapter; everything else runs without it.
 
 ### macOS and Linux
 
@@ -178,8 +179,8 @@ run `python main.py resume`.
 
 | arm | what it does |
 |---|---|
-| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size) |
-| `tune:<family>` | Optuna TPE + median pruning on the two strongest families (study persisted, resumable, warm-started) |
+| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), plus RealMLP and TabM when PyTorch sees a CUDA GPU |
+| `tune:<family>` | Optuna TPE + median pruning on the two strongest families and the best neural one, which gets fewer, longer trials (study persisted, resumable, warm-started) |
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
 | `target:` | log1p target for skewed non-negative regression targets |
 | `revisit:<family>` | carries a winning feature set to the other families |
@@ -319,7 +320,8 @@ human confirmation for `validation reset`, `cleanup` and code approval; detailed
 ## Resources (tuned for an RTX 5070 Ti, 16 GB)
 
 `python main.py gpu` probes real GPU support once and caches it. On this machine, XGBoost (CUDA) and CatBoost
-(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. GPU is used automatically for GPU-capable families
+(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP and TabM always use the GPU when
+PyTorch has CUDA; without it they only run on up to 20,000 rows and are not proposed automatically. GPU is used automatically for GPU-capable families
 when train has ≥ `gpu_min_rows` rows (smaller data is faster on CPU). Workers record peak RSS and GPU memory,
 heartbeat to the DB, and release VRAM by exiting. The vision adapter uses bf16 autocast and channels-last.
 `cleanup --yes` deletes model binaries outside the top N (predictions are kept). Disk headroom is checked
@@ -348,7 +350,7 @@ config/                defaults.yaml (+ optional local.yaml)
 core/                  settings, workspace, compliance gates, resources/GPU, process control, versioning
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
-models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), vision (PyTorch)
+models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), neural nets (RealMLP/TabM), vision (PyTorch)
 experiments/           specs, features, trainer, tuning, ensembling, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring)
