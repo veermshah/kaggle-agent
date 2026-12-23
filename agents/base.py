@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
+import numpy as np
+
 from core.settings import load_settings
 from core.workspace import Workspace
 from evaluation.metrics import Metric, get_metric
@@ -48,6 +50,7 @@ class ResearchContext:
     loop: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
     has_original: bool = False      # an original dataset is registered and external data is allowed
+    cardinality: dict[str, int] = field(default_factory=dict)      # distinct values per raw column in train
 
     @property
     def metric_obj(self) -> Metric:
@@ -71,6 +74,23 @@ def loop_settings(config: dict[str, Any]) -> dict[str, Any]:
     return {**load_settings()["loop"], **(config.get("loop") or {})}
 
 
+def improvement_threshold(loop: dict[str, Any], best: dict[str, Any] | None, candidate: dict[str, Any]) -> float:
+    """CV gain over `best` that counts as real. Fold scores move together (a hard fold is hard for every model),
+    so the noise that matters is the spread of the per-fold differences, not cv_std: on 700k rows that resolves
+    gains in the 5th decimal, and on small data it stays strict without retuning a constant."""
+    if best is None:
+        return 0.0
+    scale = abs(best["cv_score"] or 0.0)
+    if str(loop["min_improvement"]).lower() != "auto":
+        return float(loop["min_improvement"]) * max(1.0, scale)
+    threshold = 1e-5 * scale
+    a, b = candidate.get("fold_scores") or [], best.get("fold_scores") or []
+    if len(a) == len(b) > 1:
+        diffs = np.array(a) - np.array(b)
+        threshold = max(threshold, float(loop.get("improvement_noise", 1.0)) * diffs.std(ddof=1) / np.sqrt(len(diffs)))
+    return float(threshold)
+
+
 def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
     import json
 
@@ -78,17 +98,16 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
     validation = ws.load_validation()
     metric = get_metric(config["metric"])
     loop = loop_settings(config)
-    min_delta = float(loop["min_improvement"])
     rows = tracker.list_experiments(ws.slug, validation_version=validation["version"])
-    best_so_far = None
+    best_so_far, best_row = None, None
     experiments = []
     for e in sorted(rows, key=lambda r: (r["finished_at"] or "9999", r["id"])):
         improved = None
         if e["status"] == "succeeded" and e["cv_score"] is not None:
-            improved = metric.better(e["cv_score"], best_so_far, min_delta * max(1.0, abs(best_so_far or 0.0)))
+            improved = metric.better(e["cv_score"], best_so_far, improvement_threshold(loop, best_row, e))
             prev = best_so_far
             if metric.better(e["cv_score"], best_so_far):
-                best_so_far = e["cv_score"]
+                best_so_far, best_row = e["cv_score"], e
         else:
             prev = best_so_far
         top_features = None
@@ -131,5 +150,6 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
         queued=sum(x["status"] == "queued" for x in experiments),
         running=sum(x["status"] == "running" for x in experiments),
         loop=loop, warnings=profile.get("warnings", []),
+        cardinality={c: int(v["nunique"]) for c, v in (profile.get("columns") or {}).items() if v.get("nunique")},
         has_original=bool(config.get("original")) and config.get("rules", {}).get("external_data") == "allowed",
     )

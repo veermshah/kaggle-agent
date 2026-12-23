@@ -24,6 +24,7 @@ from core.settings import load_settings, workspaces_root
 from core.workspace import Workspace
 from evaluation.metrics import get_metric
 from experiments.service import ExperimentError, queue_experiment, recover_stale
+from submissions.policy import autosubmit_settings
 from tracking.db import Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.scheduler")
@@ -104,6 +105,8 @@ class Scheduler:
         self.lock = PidLock(ws.root / "daemon.lock")
         self.gpu_lock = PidLock(workspaces_root() / ".gpu.lock")
         self._last_propose_count = -1
+        self.autosubmit_state: dict[str, Any] | None = None
+        self._next_autosubmit = self._next_refresh = 0.0
 
     # Helpers
     def _threads(self, resource: str) -> int:
@@ -122,6 +125,7 @@ class Scheduler:
             "running": [{"experiment_id": r.exp_id, "resource": r.resource,
                          "seconds": round(time.time() - r.started, 1)} for r in self.running.values()],
             "agent": self.agent.name, "stop_reason": self.stop_reason, "exhausted": self.exhausted,
+            "autosubmit": self.autosubmit_state,
         }
         (self.ws.root / "daemon.json").write_text(json.dumps(state, indent=2))
 
@@ -135,9 +139,12 @@ class Scheduler:
         return True
 
     def _converged(self, ctx) -> bool:
-        finished = [e for e in ctx.experiments if e["status"] == "succeeded"]
+        """Only results of this run count: restarting the daemon is a decision to keep looking, and used to end
+        at once because the previous run's flat stretch was still in the history."""
+        since = datetime.fromtimestamp(self.started, timezone.utc).isoformat(timespec="seconds")
+        finished = [e for e in ctx.experiments if e["status"] == "succeeded" and (e["finished_at"] or "") >= since]
         limit = int(self.loop["stop_after_no_improvement"])
-        if len(finished) < limit:
+        if limit <= 0 or len(finished) < limit:
             return False
         return not any(e["improved"] for e in finished[-limit:])
 
@@ -176,18 +183,43 @@ class Scheduler:
             self.gpu_lock.release()
 
     def _on_success(self, exp: dict) -> None:
-        if not self.metric.better(exp["cv_score"], self.best_seen):
+        if self.metric.better(exp["cv_score"], self.best_seen):
+            self.best_seen = exp["cv_score"]
+            self._next_autosubmit = 0.0         # look right away; the pacing rules decide whether it goes out
+
+    def submission_tick(self) -> None:
+        """Periodic submission upkeep. Autosubmit used to run only at the moment a new best appeared, so a model
+        that met a spent daily budget was never submitted, not even the next day."""
+        now = time.time()
+        if now < min(self._next_autosubmit, self._next_refresh):
             return
-        self.best_seen = exp["cv_score"]
-        auto = self.ws.load_config().get("autosubmit", {})
-        if auto.get("enabled"):
-            from submissions.manager import SubmissionManager
+        from submissions.manager import SubmissionManager
+        manager = SubmissionManager(self.ws, self.tracker)
+        pace = autosubmit_settings(manager.config)
+        if now >= self._next_autosubmit:
+            self._next_autosubmit = now + 60 * float(pace["check_minutes"])
+            before = self.autosubmit_state
             try:
-                outcome = SubmissionManager(self.ws, self.tracker).maybe_autosubmit(exp, self.metric)
-                if outcome:
-                    log.info("autosubmit: %s", outcome)
+                self.autosubmit_state = manager.autosubmit(self.metric)
             except Exception as exc:
-                log.warning("autosubmit failed: %s", exc)
+                self.autosubmit_state = {"error": str(exc)[:300]}
+            if self.autosubmit_state and self.autosubmit_state != before:
+                log.info("autosubmit: %s", self.autosubmit_state)
+            if (self.autosubmit_state or {}).get("status") == "submitted":
+                self._next_refresh = now + 60           # Kaggle usually scores within a minute
+                return
+        if now >= self._next_refresh:
+            self._next_refresh = now + 60 * float(pace["refresh_minutes"])
+            try:
+                scored = manager.refresh()              # no network call unless a score is outstanding
+                if scored:
+                    log.info("scores: %s", scored)
+            except Exception as exc:
+                log.warning("could not refresh submission scores: %s", exc)
+
+    def _submission_waiting(self) -> bool:
+        """A better model is only waiting for its slot, so a research daemon should not exit as idle."""
+        return self.propose_enabled and "waiting" in (self.autosubmit_state or {})
 
     def propose(self) -> int:
         ctx = build_context(self.ws, self.tracker)
@@ -272,6 +304,8 @@ class Scheduler:
                         break
                     if stop:
                         self.stop_reason = "stop requested (graceful)"
+                    else:
+                        self.submission_tick()
                     can_dispatch = not stop and self._budget_left()
                     if can_dispatch and disk_free_gb(self.ws.root) < self.min_free_gb:
                         self.stop_reason = f"disk free below {self.min_free_gb} GB; dispatch paused"
@@ -290,8 +324,8 @@ class Scheduler:
                     idle = not self.running and not self.tracker.list_experiments(self.ws.slug, "queued")
                     if not self.running and (stop or not self._budget_left()):
                         break
-                    if idle and self.stop_when_idle and (self.exhausted or not self.propose_enabled
-                                                         or not can_dispatch):
+                    nothing_to_do = self.exhausted or not self.propose_enabled or not can_dispatch
+                    if idle and self.stop_when_idle and nothing_to_do and not self._submission_waiting():
                         self.stop_reason = self.stop_reason or "queue empty"
                         break
                     errors = 0

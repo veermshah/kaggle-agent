@@ -13,18 +13,23 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 from competitions.kaggle_client import KaggleClient, KaggleError
 from competitions.onboarding import client_for
 from core.compliance import submission_violations
 from core.settings import load_settings
 from core.workspace import Workspace
+from evaluation.metrics import Metric
 from submissions.builder import SubmissionError, build_submission, validate_submission
+from submissions.policy import autosubmit_settings, pacing_hold, parse_utc, worth_submitting
 from tracking.db import Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.submissions")
 
 USED_STATUSES = ("submitting", "submitted", "scored")
+MAX_ERRORS = 2              # autonomous attempts per experiment before it is left to a human
+MAX_CANDIDATES = 3          # experiments tried per check when the best ones turn out to be duplicates
 
 
 def _today() -> str:
@@ -70,8 +75,15 @@ class SubmissionManager:
 
     # Duplicate detection
     def _near_duplicate(self, df: pd.DataFrame, sha: str) -> dict | None:
+        """A past submission that `df` repeats. The limit depends on the format: blends of strong models
+        correlate above 0.9995 with their own members and still rank rows better, so probabilities are only
+        refused when they are practically the same numbers (or, for AUC, the same ranking)."""
         id_col = self.config["submission"]["id_column"]
-        threshold = float(self.settings.get("duplicate_correlation", 0.9995))
+        fmt = self.config["submission"]["format"]
+        proba = fmt in ("probability", "class_probabilities")
+        threshold = (float(self.settings.get("duplicate_correlation_probability", 0.99999)) if proba
+                     else float(self.settings.get("duplicate_correlation", 0.9995)))
+        ranked = fmt == "probability" and self.config.get("metric") == "roc_auc"
         cols = [c for c in df.columns if c != id_col]
         for prev in self.tracker.list_submissions(self.ws.slug, ("pending_approval",) + USED_STATUSES):
             if prev["file_sha256"] == sha:
@@ -82,7 +94,7 @@ class SubmissionManager:
                 continue
             if list(other.columns) != list(df.columns) or len(other) != len(df):
                 continue
-            if self.config["submission"]["format"] == "label":
+            if fmt == "label":
                 agree = float((other[cols[0]].astype(str).to_numpy() == df[cols[0]].astype(str).to_numpy()).mean())
                 if agree >= threshold:
                     return {"submission_id": prev["id"], "reason": f"{agree:.4%} identical labels"}
@@ -92,6 +104,8 @@ class SubmissionManager:
                     corr = float(np.corrcoef(a, b)[0, 1])
                     if corr >= threshold:
                         return {"submission_id": prev["id"], "reason": f"prediction correlation {corr:.6f}"}
+                    if ranked and np.array_equal(rankdata(a), rankdata(b)):
+                        return {"submission_id": prev["id"], "reason": "identical ranking, so the same AUC"}
         return None
 
     # Workflow
@@ -185,23 +199,63 @@ class SubmissionManager:
                 updates[str(sub["id"])] = {"status": "error", "error": match.get("error")}
         return updates
 
-    def maybe_autosubmit(self, exp: dict[str, Any], metric) -> dict[str, Any] | None:
-        """Called by the daemon when a new best appears. Only acts in an explicitly authorized mode."""
-        auto = self.config.get("autosubmit", {})
+    # Autonomous mode
+    def autosubmit_candidates(self, metric: Metric) -> list[dict[str, Any]]:
+        """Experiments that beat the best submitted CV and were never submitted, best first. Uses local CV only,
+        never the holdout or the public score, and only scores from the current validation folds."""
+        version = self.ws.load_validation()["version"]
+        exps = [e for e in self.tracker.list_experiments(self.ws.slug, "succeeded", version)
+                if e["cv_score"] is not None]
+        ids = {e["id"] for e in exps}
+        subs = self.tracker.list_submissions(self.ws.slug)
+        submitted = [s["cv_score"] for s in subs if s["status"] in USED_STATUSES and s["cv_score"] is not None
+                     and (s["experiment_id"] is None or s["experiment_id"] in ids)]
+        best = (max(submitted) if metric.greater_is_better else min(submitted)) if submitted else None
+        # Closed to autosubmit: already sent, rejected by the user, or waiting for the user's own decision.
+        closed = {s["experiment_id"] for s in subs if s["status"] in USED_STATUSES + ("rejected",)
+                  or (s["status"] == "pending_approval" and not s["autonomous"])}
+        errors = [s["experiment_id"] for s in subs if s["status"] == "error"]
+        closed |= {i for i in errors if errors.count(i) >= MAX_ERRORS}
+        closed |= {(e["data"] or {}).get("experiment_id")
+                   for e in self.tracker.list_events(self.ws.slug, 10_000, "autosubmit_refused")}
+        out = [e for e in exps if e["id"] not in closed
+               and worth_submitting(metric, self.config, e["cv_score"], best)]
+        return sorted(out, key=lambda e: e["cv_score"], reverse=metric.greater_is_better)
+
+    def _hold_reason(self, now: datetime) -> str | None:
+        usage = self.usage_today(autonomous=True)
+        sent = [parse_utc(s["submitted_at"]) for s in self.tracker.list_submissions(
+            self.ws.slug, USED_STATUSES + ("error",)) if s["submitted_at"]]       # failed attempts back off too
+        return pacing_hold(now, usage["remaining"], usage["limit"], max(sent, default=None),
+                           parse_utc(self.config.get("deadline")), autosubmit_settings(self.config))
+
+    def autosubmit(self, metric: Metric, now: datetime | None = None) -> dict[str, Any] | None:
+        """Submit the best unsubmitted model if this competition is explicitly authorized for it and the pacing
+        allows it now. The daemon calls this periodically, so a model that had to wait for a slot goes out
+        later. Returns None when there is nothing to do, {"waiting": ...} when a better model has to wait."""
         if submission_violations(self.config, autonomous=True):
             return None
-        if self.usage_today(autonomous=True)["remaining"] <= 0:
+        candidates = self.autosubmit_candidates(metric)
+        if not candidates:
             return None
-        submitted = [s for s in self.tracker.list_submissions(self.ws.slug, USED_STATUSES) if s["cv_score"] is not None]
-        if submitted:
-            best_cv = max(s["cv_score"] for s in submitted) if metric.greater_is_better else min(
-                s["cv_score"] for s in submitted)
-            min_gain = float(auto.get("min_improvement") or load_settings()["loop"]["min_improvement"])
-            if not metric.better(exp["cv_score"], best_cv, min_gain):
-                return None
-        try:
-            prepared = self.prepare(exp["id"], autonomous=True)
-            return self.approve(prepared["submission_id"], approver="autonomous", autonomous=True)
-        except SubmissionError as exc:
-            log.info("autosubmit skipped: %s", exc)
-            return {"skipped": str(exc)}
+        hold = self._hold_reason(now or datetime.now(timezone.utc))
+        if hold:
+            return {"waiting": hold, "experiment_id": candidates[0]["id"], "cv_score": candidates[0]["cv_score"]}
+        refused = None
+        for exp in candidates[:MAX_CANDIDATES]:
+            pending = [s for s in self.tracker.list_submissions(self.ws.slug, "pending_approval")
+                       if s["experiment_id"] == exp["id"] and s["autonomous"]]    # left by an interrupted attempt
+            try:
+                sub_id = pending[-1]["id"] if pending else self.prepare(exp["id"], autonomous=True)["submission_id"]
+            except (SubmissionError, FileNotFoundError) as exc:
+                # Duplicates and invalid files stay that way; remember them so each check does not redo the work.
+                self.tracker.log_event(self.ws.slug, "autosubmit_refused", f"exp {exp['id']}: {exc}",
+                                       {"experiment_id": exp["id"]})
+                refused = {"skipped": str(exc), "experiment_id": exp["id"]}
+                continue
+            try:
+                return self.approve(sub_id, approver="autonomous", autonomous=True)
+            except SubmissionError as exc:
+                log.info("autosubmit of exp %s failed: %s", exp["id"], exc)
+                return {"skipped": str(exc), "experiment_id": exp["id"]}
+        return refused

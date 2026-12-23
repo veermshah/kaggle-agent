@@ -173,8 +173,9 @@ def cmd_autosubmit(args):
         if config["rules"].get("automated_submissions") != "allowed":
             raise UserError("Confirm the competition allows automated API submissions first: "
                             "rules set --automated-submissions allowed")
-        config["autosubmit"] = {"enabled": True, "max_daily": args.max_daily, "authorized_at": utcnow(),
-                                "min_improvement": args.min_improvement}
+        # Keep pacing overrides the user put in competition.yaml (gap, reserved slots, ...).
+        config["autosubmit"] = {**config.get("autosubmit", {}), "enabled": True, "max_daily": args.max_daily,
+                                "authorized_at": utcnow(), "min_improvement": args.min_improvement}
     ws.save_config(config)
     _tracker().log_event(ws.slug, "autosubmit", json.dumps(config["autosubmit"]))
     return config["autosubmit"]
@@ -335,6 +336,8 @@ def cmd_ensemble(args):
     spec = {"kind": "ensemble", "method": args.method, "top_k": args.top_k, "calibrate": args.calibrate}
     if args.members:
         spec["members"] = args.members
+    spec.update({k: v for k, v in (("space", args.space), ("max_corr", args.max_corr),
+                                   ("allow_negative", args.allow_negative)) if v})
     out = {"queued": queue_experiment(ws, tracker, spec, "Blending top models beats the best single model",
                                       arm="ensemble:manual", proposed_by="user", priority=5, force=args.force)}
     if args.run:
@@ -640,7 +643,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("autosubmit", "enable/disable autonomous submissions for one competition")
     sp.add_argument("action", choices=["enable", "disable"])
     sp.add_argument("--max-daily", type=int)
-    sp.add_argument("--min-improvement", type=float, help="CV gain over the last submitted CV required")
+    sp.add_argument("--min-improvement", type=float,
+                    help="CV gain over the best submitted model required (default: autosubmit.min_improvement)")
     sp.add_argument("--i-authorize", action="store_true")
 
     sp = add("validation", "show or deliberately reset the validation scheme")
@@ -684,8 +688,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--hypothesis")
     sp.add_argument("--run", action="store_true")
     sp = add("ensemble", "queue an ensemble of the best experiments")
-    sp.add_argument("--members", type=int, nargs="+")
+    sp.add_argument("--members", type=int, nargs="+", help="use exactly these experiments (never deduplicated)")
     sp.add_argument("--method", default="hill_climb", choices=["hill_climb", "mean", "rank_mean", "stack"])
+    sp.add_argument("--space", choices=["prob", "logit", "rank"], help="what hill_climb / mean average (default prob)")
+    sp.add_argument("--allow-negative", action="store_true", help="hill_climb: allow small negative weights")
+    sp.add_argument("--max-corr", type=float, help="automatic members: skip OOF correlations above this (0.9999)")
     sp.add_argument("--top-k", type=int, default=8)
     sp.add_argument("--calibrate", action="store_true")
     sp.add_argument("--force", action="store_true")

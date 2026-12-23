@@ -10,11 +10,14 @@ import json
 import re
 from typing import Any
 
+from experiments.blending import SPACES
+from experiments.encoding import check_params
 from experiments.features import ORIGINAL_RECIPES, validate_recipes
 from models.tabular import FAMILIES, get_family
 
 KINDS = ("train", "tune", "ensemble")
 ENSEMBLE_METHODS = ("hill_climb", "mean", "rank_mean", "stack")
+ENSEMBLE_OPTIONS = ("space", "max_corr", "allow_negative", "auto_members")
 FINGERPRINT_EXCLUDE = {"device", "max_seconds", "n_trials", "timeout", "requires"}
 PARAM_TYPES = (int, float, str, bool, type(None))
 PARAM_NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
@@ -35,6 +38,31 @@ def _check_params(params: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+def _check_ensemble_options(spec: dict[str, Any]) -> None:
+    """Optional ensemble fields. Defaults are dropped, so older ensemble specs keep their fingerprints."""
+    space = spec.get("space")
+    if space is not None:
+        if space not in SPACES:
+            raise SpecError(f"space must be one of {SPACES}")
+        if spec["method"] in ("stack", "rank_mean"):
+            raise SpecError(f"method {spec['method']} has a fixed space; drop 'space'")
+    if space in (None, "prob"):
+        spec.pop("space", None)
+    if spec.get("max_corr") is not None:
+        spec["max_corr"] = float(spec["max_corr"])
+        if not 0.5 <= spec["max_corr"] <= 1.0:
+            raise SpecError("max_corr must be between 0.5 and 1")
+    else:
+        spec.pop("max_corr", None)
+    if spec.get("allow_negative") and spec["method"] != "hill_climb":
+        raise SpecError("allow_negative only applies to method hill_climb")
+    for flag in ("allow_negative", "auto_members"):
+        if spec.get(flag):
+            spec[flag] = True
+        else:
+            spec.pop(flag, None)
+
+
 def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[str, Any]:
     spec = dict(raw)
     kind = spec.setdefault("kind", "train")
@@ -42,7 +70,7 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         raise SpecError(f"kind must be one of {KINDS}")
     allowed = {"kind", "model", "params", "features", "feature_params", "target_transform", "seed", "device",
                "requires", "max_seconds", "n_trials", "timeout", "members", "method", "calibrate", "top_k",
-               "notes", "n_seeds", "use_original"}
+               "notes", "n_seeds", "use_original", *ENSEMBLE_OPTIONS}
     unknown = set(spec) - allowed
     if unknown:
         raise SpecError(f"Unknown spec fields: {sorted(unknown)}")
@@ -61,6 +89,10 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         spec["feature_params"] = spec.get("feature_params", {})
         if not isinstance(spec["feature_params"], dict):
             raise SpecError("feature_params must be an object")
+        try:
+            spec["feature_params"] = check_params(spec["feature_params"])
+        except (TypeError, ValueError) as exc:
+            raise SpecError(str(exc)) from None
         spec["target_transform"] = spec.get("target_transform", "none")
         if spec["target_transform"] not in ("none", "log1p"):
             raise SpecError("target_transform must be none or log1p")
@@ -79,7 +111,7 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         if kind == "tune":
             spec["n_trials"] = int(spec.get("n_trials", 40))
             spec["timeout"] = int(spec.get("timeout", 1800))
-        for key in ("members", "method", "calibrate", "top_k"):
+        for key in ("members", "method", "calibrate", "top_k", *ENSEMBLE_OPTIONS):
             if key in spec:
                 raise SpecError(f"'{key}' is only valid for ensemble specs")
     else:
@@ -92,6 +124,7 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         spec["members"] = sorted(int(m) for m in spec.get("members", []))
         spec["top_k"] = int(spec.get("top_k", 8))
         spec["calibrate"] = bool(spec.get("calibrate", False))
+        _check_ensemble_options(spec)
         spec["features"] = []
         spec["model"] = "ensemble"
     return spec
