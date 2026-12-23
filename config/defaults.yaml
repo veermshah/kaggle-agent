@@ -16,6 +16,8 @@ resources:
   gpu_slots: 1                    # concurrent GPU-heavy experiments
   cpu_slots: 1                    # concurrent CPU experiments alongside the GPU one
   max_experiment_seconds: 7200
+  max_seconds_by_model:           # longer limits for slow families, per seed (n_seeds multiplies them)
+    gentf: 14400
   min_free_disk_gb: 20
   gpu_min_rows: 50000             # below this, GPU boosting rarely beats CPU
 

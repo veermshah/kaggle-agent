@@ -5,7 +5,10 @@ import pandas as pd
 import pytest
 
 import models.neural as neural
+from agents.base import build_context
+from agents.heuristic import GENTF_MIN_ROWS, HeuristicAgent
 from experiments import service
+from experiments.scheduler import Scheduler
 from experiments.spec import SpecError, normalize_spec, resolve_resource
 from models.gentf import FIRST, MISSING, UNKNOWN, RowTokenizer
 from models.tabular import get_family
@@ -203,7 +206,7 @@ def test_clear_errors(monkeypatch):
         fit_tiny(X, y)
 
 
-# Specs and routing (no torch needed)
+# Specs, routing, proposals and time limits (no torch needed)
 
 def test_spec_is_binary_only_and_routes_to_the_gpu(monkeypatch):
     monkeypatch.setattr(neural, "torch_installed", lambda: True)
@@ -214,6 +217,46 @@ def test_spec_is_binary_only_and_routes_to_the_gpu(monkeypatch):
         resolve_resource(spec, 600_000, {"torch": False}, settings)
     with pytest.raises(SpecError, match="binary"):
         normalize_spec({"model": "gentf"}, "regression")
+
+
+def _run(id, model, cv):
+    return {"id": id, "kind": "train", "model": model, "status": "succeeded", "fingerprint": f"f{id}",
+            "arm": f"baseline:{model}", "features": [], "feature_params": {}, "target_transform": "none", "seed": 42,
+            "spec_params": {}, "params": {}, "cv_score": cv, "train_seconds": 100.0, "improved": False,
+            "finished_at": f"2026-01-01T00:00:{id:02d}", "error": None, "n_seeds": 1, "use_original": False,
+            "top_features": [], "resource": "gpu"}
+
+
+def test_heuristic_proposes_gentf_after_the_neural_baselines(make_comp, tracker, monkeypatch):
+    def arms(**changes):
+        ctx = build_context(ws, tracker)
+        ctx.n_train_rows = GENTF_MIN_ROWS
+        for k, v in changes.items():
+            setattr(ctx, k, v)
+        ctx.best_by_family = {e["model"]: e for e in ctx.experiments}
+        return {p.arm: (p, s) for p, s in HeuristicAgent().candidates(ctx)}
+    ws = make_comp("binary")
+    done = [_run(1, "lgbm", .95), _run(2, "realmlp", .947), _run(3, "tabm", .946)]
+    assert "baseline:gentf" not in arms(experiments=done)                          # no CUDA
+    monkeypatch.setattr("agents.heuristic.neural_available", lambda: True)
+    prop, seconds = arms(experiments=done)["baseline:gentf"]
+    assert normalize_spec(prop.spec, "binary") and 60 <= seconds < 600
+    assert 1500 < arms(experiments=done, n_train_rows=700_000, n_features=27)["baseline:gentf"][1] < 4000
+    for changes in (dict(experiments=done[:2]), dict(experiments=done, task_type="multiclass"),
+                    dict(experiments=done, n_train_rows=GENTF_MIN_ROWS - 1),
+                    dict(experiments=done, n_train_rows=4_000_000, n_features=50),
+                    dict(experiments=[*done, _run(4, "gentf", .96)])):
+        assert "baseline:gentf" not in arms(**changes)
+    # The best model so far, but tuning or varying it would take days.
+    after = arms(experiments=[*done, _run(4, "gentf", .96), _run(5, "xgb", .95), _run(6, "catboost", .94)])
+    assert {a for a, (p, _) in after.items() if p.spec.get("model") == "gentf"} == {"seed:gentf"}
+
+
+def test_gentf_gets_a_longer_time_limit(make_comp, tracker):
+    daemon = Scheduler(make_comp("binary"), tracker)
+    assert daemon._default_seconds({"model": "lgbm"}) == daemon.default_max_seconds == 7200
+    assert daemon._default_seconds({"model": "gentf"}) == 14400
+    assert daemon._default_seconds({"model": "gentf", "n_seeds": 3}) == 43200
 
 
 def test_end_to_end_experiment_on_cpu(make_comp, tracker):

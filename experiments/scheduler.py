@@ -116,6 +116,11 @@ class Scheduler:
             return gpu_threads
         return max(1, (cpus - (gpu_threads if self.slots["gpu"] else 0)) // max(1, self.slots["cpu"]))
 
+    def _default_seconds(self, spec: dict[str, Any]) -> float:
+        """The usual limit, or the model's own one per seed when that is longer (config: max_seconds_by_model)."""
+        own = (self.settings["resources"].get("max_seconds_by_model") or {}).get(spec.get("model"), 0)
+        return max(self.default_max_seconds, float(own) * int(spec.get("n_seeds", 1)))
+
     def _write_state(self, status: str) -> None:
         state = {
             "pid": os.getpid(), "status": status, "competition": self.ws.slug,
@@ -257,7 +262,7 @@ class Scheduler:
                 exp = self.tracker.claim_next(self.ws.slug, resource)
                 if exp is None:
                     break
-                max_seconds = float(exp["spec"].get("max_seconds") or self.default_max_seconds)
+                max_seconds = float(exp["spec"].get("max_seconds") or self._default_seconds(exp["spec"]))
                 if exp["kind"] == "tune":
                     max_seconds = max(max_seconds, float(exp["spec"].get("timeout", 0)) * 1.5 + 600)
                 proc = spawn_worker(["worker", "--exp-id", str(exp["id"])],
