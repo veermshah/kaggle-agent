@@ -18,6 +18,7 @@ from core.versioning import code_version
 from core.workspace import Workspace
 from evaluation.metrics import get_metric
 from experiments.custom_code import CustomCodeError, declared_requirements
+from experiments.encoding import base_column, known_part
 from experiments.spec import SpecError, fingerprint, normalize_spec, resolve_resource
 from models.neural import NEURAL_FAMILIES
 from tracking.db import Tracker, utcnow
@@ -58,8 +59,8 @@ def _check_te_columns(ws: Workspace, spec: dict[str, Any], config: dict[str, Any
     params = spec.get("feature_params") or {}
     known = {c for cols in config["features"].values() for c in cols}
     for key in [*params.get("te_columns", []), *params.get("te_pair_columns", [])]:
-        parts = [key] if key in known else [p.strip() for p in key.split("+")]
-        bad = [p for p in parts if p not in known and "_" not in p]
+        parts = [key] if known_part(key, known) else [p.strip() for p in key.split("+")]
+        bad = [p for p in parts if not known_part(p, known) and "_" not in base_column(p)]
         if bad:
             raise ExperimentError(f"Unknown column(s) {bad} in feature_params; known columns: {sorted(known)}")
 
