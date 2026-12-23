@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from experiments.encoding import check_params
 from experiments.features import ORIGINAL_RECIPES, validate_recipes
 from models.tabular import FAMILIES, get_family
 
@@ -61,6 +62,10 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         spec["feature_params"] = spec.get("feature_params", {})
         if not isinstance(spec["feature_params"], dict):
             raise SpecError("feature_params must be an object")
+        try:
+            spec["feature_params"] = check_params(spec["feature_params"])
+        except (TypeError, ValueError) as exc:
+            raise SpecError(str(exc)) from None
         spec["target_transform"] = spec.get("target_transform", "none")
         if spec["target_transform"] not in ("none", "log1p"):
             raise SpecError("target_transform must be none or log1p")

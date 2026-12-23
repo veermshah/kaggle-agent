@@ -1,7 +1,7 @@
 """Named, deterministic feature recipes.
 
-Unsupervised recipes run on train+test together (they never see the target). `target_encoding` is
-fold-aware and is applied inside the CV loop by the trainer. `custom:<name>` loads an approved module from
+Unsupervised recipes run on train+test together (they never see the target). Target encodings are only planned
+here; experiments/encoding.py computes them inside the CV loop, out-of-fold. `custom:<name>` loads an approved module from
 the workspace's custom_features directory (see experiments/custom_code.py).
 """
 from __future__ import annotations
@@ -12,9 +12,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import KFold
 
 from competitions.tabular import TabularData
+from experiments.encoding import (DEFAULT_N_PAIRS, DEFAULT_SMOOTHING, EncodingPlan, combine, factorize,
+                                  split_key)
 
 RECIPES = {
     "missing_indicators": "binary is-missing flags plus a per-row missing count",
@@ -27,6 +28,8 @@ RECIPES = {
     "target_encoding": "out-of-fold smoothed target mean for categorical columns (binary/regression)",
     "numeric_target_encoding": "out-of-fold target mean of each exact numeric value (Playground trick: synthetic "
                                "rows keep the original data's value-target links)",
+    "te_pairs": "out-of-fold target mean of the column pairs whose joint value explains most beyond the two columns "
+                "alone, chosen inside each training fold (feature_params: te_n_pairs, te_pair_columns)",
     "categorical_combos": "pairwise combinations of the categorical / low-cardinality columns as new categoricals",
     "original_target_stats": "per-value target mean and count looked up in the original dataset "
                              "(needs `original add`; counts as external data)",
@@ -41,8 +44,13 @@ class FeatureFrame:
     train: pd.DataFrame
     test: pd.DataFrame
     categorical: list[str]
-    target_encode: list[str] = field(default_factory=list)
+    encoding: EncodingPlan = field(default_factory=EncodingPlan)
     original: pd.DataFrame | None = None       # features for the original dataset's rows (if included)
+
+    @property
+    def target_encode(self) -> list[str]:
+        """Keys that are target-encoded in every fold (te_pairs adds its own per fold)."""
+        return self.encoding.keys
 
 
 def validate_recipes(recipes: list[str]) -> list[str]:
@@ -167,15 +175,59 @@ def build_features(data: TabularData, recipes: list[str], params: dict[str, Any]
                 out[f"{r.split(':', 1)[1]}__{c}"] = extra[c].reset_index(drop=True)
 
     X = pd.DataFrame(out)
-    te: list[str] = []
-    if data.task_type in ("binary", "regression"):
-        if "target_encoding" in recipes:
-            te += cat_cols
-        if "numeric_target_encoding" in recipes:
-            te += [c for c in numeric if 2 < df[c].nunique() <= max(50, len(df) // 4)]
+    encoding = _encoding_plan(data, df, X, recipes, params, cat_cols, numeric, categorical)
     orig = X.iloc[n_train + n_test:].reset_index(drop=True) if include_original else None
     return FeatureFrame(X.iloc[:n_train].reset_index(drop=True),
-                        X.iloc[n_train:n_train + n_test].reset_index(drop=True), cat_cols, te, orig)
+                        X.iloc[n_train:n_train + n_test].reset_index(drop=True), cat_cols, encoding, orig)
+
+
+def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes: list[str], params: dict[str, Any],
+                   cat_cols: list[str], numeric: list[str], categorical: list[str]) -> EncodingPlan:
+    """Collect the keys to target-encode and factorize them once. The older recipes encode the model's own
+    columns (rare levels merged, float32); te_columns and te_pairs use the raw values, or a generated column
+    such as custom:route's `route__key` when the name is not a raw one."""
+    if data.task_type not in ("binary", "regression"):
+        if params.get("te_columns") or "te_pairs" in recipes:
+            raise ValueError("te_columns and te_pairs support binary and regression targets only")
+        return EncodingPlan()
+    keys: list[str] = []
+    if "target_encoding" in recipes:
+        keys += cat_cols
+    if "numeric_target_encoding" in recipes:
+        keys += [c for c in numeric if 2 < df[c].nunique() <= max(50, len(df) // 4)]
+    codes = {c: factorize(X[c]) for c in keys}
+
+    names = list(dict.fromkeys([*df.columns, *X.columns]))
+    raw: dict[str, np.ndarray] = {}
+
+    def raw_codes(c: str) -> np.ndarray:
+        if c not in raw:
+            raw[c] = factorize(df[c] if c in df.columns else X[c])
+        return raw[c]
+
+    for key in params.get("te_columns", []):
+        if key in codes:
+            continue
+        parts = split_key(key, names)
+        joint = raw_codes(parts[0])
+        for p in parts[1:]:
+            joint = combine(joint, raw_codes(p))
+        keys.append(key)
+        codes[key] = joint
+
+    pair_columns: list[str] = []
+    if "te_pairs" in recipes:
+        pair_columns = params.get("te_pair_columns") or numeric + categorical
+        unknown = [c for c in pair_columns if c not in names]
+        if unknown:
+            raise ValueError(f"te_pair_columns: unknown column(s) {unknown}")
+        pair_columns = [c for c in pair_columns if raw_codes(c).max() > 0]
+        for c in pair_columns:
+            codes.setdefault(c, raw_codes(c))
+    smoothing = params.get("te_smoothing", DEFAULT_SMOOTHING)
+    return EncodingPlan(keys, codes, list(smoothing) if isinstance(smoothing, (list, tuple)) else [float(smoothing)],
+                        "count" in params.get("te_stats", []), pair_columns,
+                        int(params.get("te_n_pairs", DEFAULT_N_PAIRS)) if pair_columns else 0)
 
 
 def _original_target_stats(data: TabularData, df: pd.DataFrame, columns: list[str], n_comp: int,
@@ -213,25 +265,3 @@ def _original_target_stats(data: TabularData, df: pd.DataFrame, columns: list[st
             cnt.iloc[n_comp:] = own_cnt.astype("float32")
         out[f"orig_count_{c}"] = cnt
     return out
-
-
-def _te_stats(cat: pd.Series, y: np.ndarray, prior: float, smoothing: float) -> pd.Series:
-    stats = pd.DataFrame({"c": cat.astype("string").fillna("__nan__").to_numpy(), "y": y}).groupby("c")["y"]
-    agg = stats.agg(["sum", "count"])
-    return (agg["sum"] + prior * smoothing) / (agg["count"] + smoothing)
-
-
-def target_encode(train_col: pd.Series, y: np.ndarray, others: list[pd.Series], smoothing: float = 20.0,
-                  n_inner: int = 5, seed: int = 0) -> tuple[np.ndarray, list[np.ndarray]]:
-    """Encode the training rows out-of-fold (inner K-fold) so the model never sees its own row's target;
-    other frames (validation/holdout/test) use statistics from all training rows."""
-    prior = float(np.mean(y))
-    enc_train = np.full(len(train_col), prior, dtype="float32")
-    keys = train_col.astype("string").fillna("__nan__").reset_index(drop=True)
-    for tr, va in KFold(n_inner, shuffle=True, random_state=seed).split(keys):
-        table = _te_stats(keys.iloc[tr], y[tr], prior, smoothing)
-        enc_train[va] = keys.iloc[va].map(table).fillna(prior).to_numpy(dtype="float32")
-    table = _te_stats(keys, y, prior, smoothing)
-    enc_others = [o.astype("string").fillna("__nan__").map(table).fillna(prior).to_numpy(dtype="float32")
-                  for o in others]
-    return enc_train, enc_others
