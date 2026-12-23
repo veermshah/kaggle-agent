@@ -42,4 +42,19 @@ custom_code:
 submissions:
   require_approval: true
   default_daily_budget: 2
-  duplicate_correlation: 0.9995   # predictions this similar to a past submission are refused
+  duplicate_correlation: 0.9995   # label / value predictions this similar to a past submission are refused
+  # Probabilities need a tighter limit: two strong models correlate at 0.9995 while their AUC still differs in the
+  # 4th or 5th decimal, which is what Playground ranks turn on. Identical rankings are always refused for AUC.
+  duplicate_correlation_probability: 0.99999
+
+# Timing of autonomous submissions, once `autosubmit enable` has authorized them for a competition. These only ever
+# delay a submission; the caps are autosubmit.max_daily and Kaggle's own limit. Override per competition under
+# `autosubmit:` in competition.yaml.
+autosubmit:
+  min_improvement: 0.00001        # CV gain over the best submitted model (scaled by |best| when that exceeds 1)
+  check_minutes: 10               # how often the daemon looks for a better unsubmitted model
+  refresh_minutes: 10             # how often it polls Kaggle for scores that are still pending
+  min_gap_minutes: 120            # minimum time between submissions; shrinks when the day or competition runs out
+  reserve_late_slots: 1           # daily slots kept free until late_hour_utc
+  late_hour_utc: 18
+  final_hours: 12                 # this close to the deadline no slot is reserved

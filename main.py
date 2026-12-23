@@ -173,8 +173,9 @@ def cmd_autosubmit(args):
         if config["rules"].get("automated_submissions") != "allowed":
             raise UserError("Confirm the competition allows automated API submissions first: "
                             "rules set --automated-submissions allowed")
-        config["autosubmit"] = {"enabled": True, "max_daily": args.max_daily, "authorized_at": utcnow(),
-                                "min_improvement": args.min_improvement}
+        # Keep pacing overrides the user put in competition.yaml (gap, reserved slots, ...).
+        config["autosubmit"] = {**config.get("autosubmit", {}), "enabled": True, "max_daily": args.max_daily,
+                                "authorized_at": utcnow(), "min_improvement": args.min_improvement}
     ws.save_config(config)
     _tracker().log_event(ws.slug, "autosubmit", json.dumps(config["autosubmit"]))
     return config["autosubmit"]
@@ -628,7 +629,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("autosubmit", "enable/disable autonomous submissions for one competition")
     sp.add_argument("action", choices=["enable", "disable"])
     sp.add_argument("--max-daily", type=int)
-    sp.add_argument("--min-improvement", type=float, help="CV gain over the last submitted CV required")
+    sp.add_argument("--min-improvement", type=float,
+                    help="CV gain over the best submitted model required (default: autosubmit.min_improvement)")
     sp.add_argument("--i-authorize", action="store_true")
 
     sp = add("validation", "show or deliberately reset the validation scheme")
