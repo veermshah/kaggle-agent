@@ -19,6 +19,7 @@ import pandas as pd
 log = logging.getLogger("kaggle_agent.neural")
 
 NEURAL_FAMILIES = ("realmlp", "tabm")
+TORCH_FAMILIES = (*NEURAL_FAMILIES, "gentf")   # everything that needs PyTorch; gentf lives in models/gentf.py
 CPU_MAX_ROWS = 20_000            # above this, CPU training takes hours instead of minutes
 VALUE_CAT_MIN_ROWS = 50          # average rows per distinct value a numeric column needs to get value embeddings
 OOM_RETRIES = 3                  # halve the batch size this many times before giving up

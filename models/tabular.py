@@ -9,6 +9,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from models import gentf
 from models import neural as nn
 from models.neural import NEURAL_FAMILIES
 
@@ -271,6 +272,8 @@ FAMILIES: dict[str, ModelFamily] = {f.name: f for f in [
                 max_rows=5_000_000, description="RealMLP neural net, 8 members per fit (needs PyTorch + CUDA)"),
     ModelFamily("tabm", True, nn.tabm_defaults, nn.tabm_space, nn.tabm_fit, nn.predict,
                 max_rows=5_000_000, description="TabM neural net, 32 weight-sharing members (needs PyTorch + CUDA)"),
+    ModelFamily("gentf", True, gentf.defaults, gentf.space, gentf.fit, gentf.predict, max_rows=5_000_000,
+                description="Generative transformer, scores log P(row|1)/P(row|0); binary only (needs PyTorch + CUDA)"),
 ]}
 
 
