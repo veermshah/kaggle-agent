@@ -11,7 +11,7 @@ import importlib.util
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -226,6 +226,27 @@ def _importance(net, data, metric: str, regression: bool, prep: TabularPrep, gen
     return {k: v / total for k, v in sorted(drops.items(), key=lambda t: -t[1])}
 
 
+def retry_smaller_batches(name: str, dev, batch: int, n_rows: int, run: Callable[[int], Any]) -> Any:
+    """Calls run(batch), halving the batch each time the GPU runs out of memory."""
+    import torch
+    for left in range(OOM_RETRIES, -1, -1):
+        try:
+            return run(batch)
+        except torch.OutOfMemoryError:
+            if not left and not cpu_too_slow(n_rows):
+                raise                                          # small enough for the worker's CPU fallback
+        finally:
+            gc.collect()
+            if dev.type == "cuda":
+                torch.cuda.empty_cache()
+        if left:
+            batch = max(16, batch // 2)
+            log.warning("%s ran out of GPU memory; retrying with batch size %d", name, batch)
+    # Worded to avoid the worker's OOM detection, which would re-queue this on the CPU.
+    raise RuntimeError(f"{name} does not fit in GPU memory even with batch size {batch}; free VRAM or lower "
+                       "width / n_ens / k")
+
+
 def _fit(arch: str, X_tr, y_tr, X_va, y_va, params, task, n_classes, cat_cols, device, seed):
     from models.tabular import FitResult, _threads
     if not torch_installed():
@@ -271,37 +292,21 @@ def _fit(arch: str, X_tr, y_tr, X_va, y_va, params, task, n_classes, cat_cols, d
         torch.set_num_threads(_threads())
     else:
         torch.cuda.reset_peak_memory_stats()
-    for attempt in range(OOM_RETRIES + 1):
-        too_big = False
-        net = data = None
-        try:
-            with torch.random.fork_rng(devices=[0] if dev.type == "cuda" else []):
-                torch.manual_seed(seed)
-                data = {k: torch.as_tensor(v, device=dev) for k, v in arrays.items()}
-                net = ARCHS[arch](prep.n_num, prep.cards, d_out, cfg, task, bins=bins, n_bins=n_bins).to(dev)
-                gen = torch.Generator(device=dev).manual_seed(seed)
-                state, best_epoch, history = neural_nets.train(net, data, cfg, regression=regression, metric=metric,
-                                                               epochs=epochs, batch=batch, gen=gen)
-                net.load_state_dict(state)
-                importance = _importance(net, data, metric, regression, prep, gen)
-                state = {k: v.cpu().numpy() for k, v in state.items()}
-            vram = torch.cuda.max_memory_allocated() / 2**20 if dev.type == "cuda" else 0.0
-            break
-        except torch.OutOfMemoryError:
-            too_big = True
-            if attempt == OOM_RETRIES and not cpu_too_slow(n):
-                raise                                          # small enough for the worker's CPU fallback
-        finally:
-            del net, data
-            gc.collect()
-            if dev.type == "cuda":
-                torch.cuda.empty_cache()
-        if too_big and attempt == OOM_RETRIES:
-            # Worded to avoid the worker's OOM detection, which would re-queue this on the CPU.
-            raise RuntimeError(f"{arch} does not fit in GPU memory even with batch size {batch}; free VRAM or lower "
-                               "width / n_ens / k")
-        batch = max(16, batch // 2)
-        log.warning("%s ran out of GPU memory; retrying with batch size %d", arch, batch)
+
+    def attempt(batch: int):
+        with torch.random.fork_rng(devices=[0] if dev.type == "cuda" else []):
+            torch.manual_seed(seed)
+            data = {k: torch.as_tensor(v, device=dev) for k, v in arrays.items()}
+            net = ARCHS[arch](prep.n_num, prep.cards, d_out, cfg, task, bins=bins, n_bins=n_bins).to(dev)
+            gen = torch.Generator(device=dev).manual_seed(seed)
+            state, best_epoch, history = neural_nets.train(net, data, cfg, regression=regression, metric=metric,
+                                                           epochs=epochs, batch=batch, gen=gen)
+            net.load_state_dict(state)
+            importance = _importance(net, data, metric, regression, prep, gen)
+            return {k: v.cpu().numpy() for k, v in state.items()}, best_epoch, history, importance, batch
+
+    state, best_epoch, history, importance, batch = retry_smaller_batches(arch, dev, batch, n, attempt)
+    vram = torch.cuda.max_memory_allocated() / 2**20 if dev.type == "cuda" else 0.0
     log.info("%s: %d rows, %d numeric + %d categorical inputs, batch %d, best epoch %d/%d, val %s=%.6f, "
              "%.1fs (prep %.1fs), peak VRAM %.0f MB", arch, n, prep.n_num, len(prep.cards), batch, best_epoch,
              len(history), metric, max(history), time.time() - t0, prep_s, vram)
