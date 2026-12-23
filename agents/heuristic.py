@@ -15,11 +15,16 @@ from typing import Any
 from agents.base import Proposal, ResearchContext
 from experiments.features import RECIPES
 from experiments.spec import fingerprint, normalize_spec
+from models.neural import NEURAL_FAMILIES, cpu_too_slow, neural_available
 from models.tabular import baseline_families
 
 PRIORS = {"baseline": 1.0, "retry": 0.8, "original": 0.8, "ensemble": 0.7, "tune": 0.6, "target": 0.6,
           "features": 0.5, "stack": 0.5, "calibrate": 0.4, "revisit": 0.3, "seed": 0.3}
 EXPLORATORY = {"baseline", "revisit", "retry"}
+NEURAL_SECONDS = 600.0      # assumed cost of a neural experiment before one has run
+# Early-stopping metric for neural nets when the competition metric is not their default (AUC / log loss / RMSE).
+NEURAL_ES_METRIC = {("binary", "logloss"): "logloss", ("binary", "accuracy"): "accuracy",
+                    ("multiclass", "accuracy"): "accuracy", ("regression", "mae"): "mae"}
 CARRY_EXCLUDE = {"random_state", "random_seed", "n_jobs", "verbose"}
 
 
@@ -96,10 +101,18 @@ class HeuristicAgent:
                           or (e["kind"] == "train" and e["status"] != "cancelled")}
         log_target = ctx.metric in ("rmsle",) and ctx.target_stats.get("non_negative")
 
-        for fam in baseline_families(ctx.n_train_rows, ctx.n_features):
+        use_neural = neural_available()
+        es_metric = NEURAL_ES_METRIC.get((ctx.task_type, ctx.metric))
+        neural_params = {"es_metric": es_metric} if es_metric else {}
+        for fam in NEURAL_FAMILIES:
+            secs.setdefault(fam, NEURAL_SECONDS)
+
+        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural):
             if fam in tried_families:
                 continue
             spec = {"kind": "train", "model": fam, "features": []}
+            if fam in NEURAL_FAMILIES and neural_params:
+                spec["params"] = dict(neural_params)
             if log_target:
                 spec["target_transform"] = "log1p"
             out.append((Proposal(spec, f"Default {fam} on base features gives a reference score for this model "
@@ -108,6 +121,8 @@ class HeuristicAgent:
 
         # Retry GPU failures on CPU once.
         for e in ctx.experiments:
+            if e["model"] in NEURAL_FAMILIES and cpu_too_slow(ctx.n_train_rows):
+                continue
             if e["status"] == "failed" and e["error"] and any(s in e["error"].lower() for s in ("cuda", "gpu")):
                 spec = {"kind": e["kind"], "model": e["model"], "features": e["features"],
                         "feature_params": e["feature_params"], "params": e["spec_params"],
@@ -123,21 +138,31 @@ class HeuristicAgent:
         top = ranked[0]
         best_single = top
 
-        # Optuna tuning for the two strongest families on their best feature set.
+        # Optuna tuning for the two strongest families on their best feature set, plus the best neural family
+        # (fewer, longer trials): a tuned net adds more to a blend than a third tuned GBDT.
         tuned = {(e["model"], tuple(e["features"])) for e in ctx.experiments if e["kind"] == "tune"
                  and e["status"] != "cancelled"}
-        for fam_best in ranked[:2]:
+        to_tune = ranked[:2]
+        if use_neural and not any(e["model"] in NEURAL_FAMILIES for e in to_tune):
+            to_tune = to_tune + [e for e in ranked if e["model"] in NEURAL_FAMILIES][:1]
+        for fam_best in to_tune:
             key = (fam_best["model"], tuple(fam_best["features"]))
             if key in tuned:
                 continue
+            trials, seconds = ctx.loop["tune_trials"], ctx.loop["tune_seconds"]
+            if fam_best["model"] in NEURAL_FAMILIES:
+                trials = min(trials, int(ctx.loop.get("neural_tune_trials", 12)))
+                seconds = int(ctx.loop.get("neural_tune_seconds", 7200))
             spec = {"kind": "tune", "model": fam_best["model"], "features": fam_best["features"],
                     "feature_params": fam_best["feature_params"], "target_transform": fam_best["target_transform"],
-                    "n_trials": ctx.loop["tune_trials"], "timeout": ctx.loop["tune_seconds"], **self._base(fam_best)}
+                    "n_trials": trials, "timeout": seconds, **self._base(fam_best)}
+            if fam_best["model"] in NEURAL_FAMILIES and neural_params:
+                spec["params"] = dict(neural_params)
             out.append((Proposal(spec, f"Optuna search over {fam_best['model']} hyperparameters on features "
                                        f"{fam_best['features'] or ['base']} beats the current "
                                        f"{fam_best['cv_score']:.6f} from exp {fam_best['id']}.",
                                  f"tune:{fam_best['model']}", parent_id=fam_best["id"]),
-                        min(ctx.loop["tune_seconds"], secs.get(fam_best["model"], default_secs) * ctx.loop["tune_trials"])))
+                        min(seconds, secs.get(fam_best["model"], default_secs) * trials)))
 
         # Feature recipes on top of the leading single model.
         for recipe in self._applicable_recipes(ctx, top["model"]):
