@@ -195,7 +195,10 @@ def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes
         keys += cat_cols
     if "numeric_target_encoding" in recipes:
         keys += [c for c in numeric if 2 < df[c].nunique() <= max(50, len(df) // 4)]
+    # A column named in te_columns as well gets the newer encoding (raw values, shared value for dense cells).
+    keys = [c for c in keys if c not in params.get("te_columns", [])]
     codes = {c: factorize(X[c]) for c in keys}
+    strict = set(keys)
 
     names = list(dict.fromkeys([*df.columns, *X.columns]))
     raw: dict[str, np.ndarray] = {}
@@ -206,8 +209,6 @@ def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes
         return raw[c]
 
     for key in params.get("te_columns", []):
-        if key in codes:
-            continue
         parts = split_key(key, names)
         joint = raw_codes(parts[0])
         for p in parts[1:]:
@@ -227,7 +228,7 @@ def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes
     smoothing = params.get("te_smoothing", DEFAULT_SMOOTHING)
     return EncodingPlan(keys, codes, list(smoothing) if isinstance(smoothing, (list, tuple)) else [float(smoothing)],
                         "count" in params.get("te_stats", []), pair_columns,
-                        int(params.get("te_n_pairs", DEFAULT_N_PAIRS)) if pair_columns else 0)
+                        int(params.get("te_n_pairs", DEFAULT_N_PAIRS)) if pair_columns else 0, strict)
 
 
 def _original_target_stats(data: TabularData, df: pd.DataFrame, columns: list[str], n_comp: int,

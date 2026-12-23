@@ -1,8 +1,9 @@
 """Fold-aware target encoding on integer codes.
 
 Every key (a column's exact values, or a combination like "A+B") is factorized once over all rows; each fold
-then only needs a few bincounts. Training rows are encoded out-of-fold with an inner K-fold, so the model never
-sees a row's own target; validation, holdout and test rows use statistics from all of the fold's training rows.
+then only needs a few bincounts. Training rows are encoded out-of-fold with an inner K-fold, so the model does not
+see a row's own target (except as one of thousands in very big cells, see DENSE_COUNT); validation, holdout and
+test rows use statistics from the fold's training rows only, so scores stay honest either way.
 """
 from __future__ import annotations
 
@@ -21,6 +22,10 @@ log = logging.getLogger("kaggle_agent.encoding")
 DEFAULT_SMOOTHING = 20.0
 DEFAULT_N_PAIRS = 12
 N_INNER = 5
+# Cells with at least this many training rows share one value (see encode_codes). Lower limits let a row's own target
+# through. AUC lost to a pure-noise column on 700k rows, with this rule against strict folds: 0.00077 vs 0.00016 at
+# 100, 0.00024 vs 0.00014 at 1000, 0.00018 vs 0.00013 at 5000 (columns sized so that every cell passes the limit).
+DENSE_COUNT = 5000
 PAIR_SCREEN_ROWS = 300_000      # rows used to rank candidate pairs inside a fold
 PAIR_SCREEN_COLUMNS = 20        # strongest single columns that are combined into candidate pairs
 
@@ -54,10 +59,15 @@ def inner_folds(n: int, seed: int, n_inner: int = N_INNER) -> np.ndarray:
 
 
 def encode_codes(codes: np.ndarray, y: np.ndarray, inner: np.ndarray, others: Sequence[np.ndarray],
-                 smoothings: Sequence[float] = (DEFAULT_SMOOTHING,)
+                 smoothings: Sequence[float] = (DEFAULT_SMOOTHING,), dense: float = np.inf
                  ) -> tuple[list[np.ndarray], list[list[np.ndarray]]]:
     """Smoothed target means, (sum + prior * s) / (count + s), one array per smoothing level: out-of-fold for
-    the training rows, full-training statistics for each array of codes in `others`."""
+    the training rows, full-training statistics for each array of codes in `others`.
+
+    Training rows in cells of at least `dense` rows also get the full statistics. Out-of-fold values of a big
+    cell differ only by which inner fold was left out, and a fold with more positives gets a lower value: with
+    few distinct cells, trees split on exactly that and learn it backwards. One shared value per cell removes
+    it, and in a cell that size a row's own target is a negligible part of the mean."""
     k = 1 + max([int(codes.max())] + [int(o.max()) for o in others if len(o)])
     n_inner = int(inner.max()) + 1
     cell = inner * k + codes
@@ -72,8 +82,9 @@ def encode_codes(codes: np.ndarray, y: np.ndarray, inner: np.ndarray, others: Se
             table = (t + prior * s) / (c + s)
         return np.where(c + s > 0, table, prior).astype(np.float32)
 
-    own = [smooth(out_total, out_count, s).ravel()[cell] for s in smoothings]
     tables = [smooth(total_all, count_all, s) for s in smoothings]
+    own = [np.where(count_all >= dense, table, smooth(out_total, out_count, s)).ravel()[cell]
+           for table, s in zip(tables, smoothings)]
     return own, [[t[o] for t in tables] for o in others]
 
 
@@ -86,6 +97,7 @@ class EncodingPlan:
     counts: bool = False
     pair_columns: list[str] = field(default_factory=list)     # non-empty: pick n_pairs of them inside each fold
     n_pairs: int = 0
+    strict: set[str] = field(default_factory=set)     # keys of the older recipes: always out-of-fold, as before
     _picked: dict[tuple, list[str]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
@@ -123,7 +135,8 @@ class EncodingPlan:
         rest: dict[str, dict[str, np.ndarray]] = {name: {} for name in others}
         for key in self.fold_keys(tr, y, seed):
             codes = self.key_codes(key)
-            enc, enc_others = encode_codes(codes[tr], y, inner, [codes[r] for r in others.values()], self.smoothings)
+            enc, enc_others = encode_codes(codes[tr], y, inner, [codes[r] for r in others.values()], self.smoothings,
+                                           np.inf if key in self.strict else DENSE_COUNT)
             names = [f"{key}_te"] + [f"{key}_te_s{s:g}" for s in self.smoothings[1:]]
             own.update(zip(names, enc))
             for name, cols in zip(others, enc_others):

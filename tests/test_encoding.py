@@ -58,6 +58,27 @@ def test_no_row_sees_its_own_target():
     assert np.corrcoef(others[0][0], y)[0, 1] > 0.99      # full statistics are only for rows outside the fit
 
 
+def test_dense_cells_do_not_reveal_the_inner_fold():
+    """Out-of-fold means of a big cell differ only by the fold left out, and move against that fold's targets."""
+    rng = np.random.default_rng(0)
+    codes, y = np.repeat([0, 1], [5000, 40]), rng.integers(0, 2, 5040).astype(float)
+    inner = inner_folds(5040, 0)
+    legacy = encode_codes(codes, y, inner, [])[0][0]
+    shared, _ = encode_codes(codes, y, inner, [], dense=1000)
+    big = codes == 0
+    assert len(np.unique(legacy[big])) == 5 and np.corrcoef(legacy[big], y[big])[0, 1] < 0
+    assert len(np.unique(shared[0][big])) == 1
+    np.testing.assert_array_equal(shared[0][~big], legacy[~big])          # small cells stay out-of-fold
+
+
+def test_only_the_older_recipes_keep_strict_folds(make_comp):
+    ctx = load_context(make_comp("binary"))
+    old = build_features(ctx.data, ["target_encoding"], {}).encoding
+    assert old.strict == set(old.keys) != set()
+    new = build_features(ctx.data, ["target_encoding"], {"te_columns": ["cat_a"]}).encoding
+    assert "cat_a" in new.keys and "cat_a" not in new.strict and new.keys.count("cat_a") == 1
+
+
 def test_zero_smoothing_and_unseen_keys_fall_back_to_the_prior():
     y = np.array([0.0, 1.0, 1.0, 1.0, 0.0, 1.0])
     codes = np.array([0, 0, 0, 1, 1, 2])
