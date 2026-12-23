@@ -174,6 +174,8 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
             if X_or is not None:
                 X_fit = pd.concat([X_tr, X_or], ignore_index=True)
                 y_tr_fit = np.concatenate([y_tr_fit, y_orig])
+            # glmboost builds its own encodings and must not encode these columns a second time.
+            X_fit.attrs["target_encoded"] = list(enc_tr.columns) if ff.encoding else []
             # Seed bagging: average n_seeds models per fold (cheap, steady gain for GBDTs).
             p_va = test_part = hold_part = 0.0
             fold_iters, fold_imp = [], {}

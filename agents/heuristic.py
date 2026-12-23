@@ -125,7 +125,7 @@ class HeuristicAgent:
         for fam in NEURAL_FAMILIES:
             secs.setdefault(fam, NEURAL_SECONDS)
 
-        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural):
+        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural, task=ctx.task_type):
             if fam in tried_families:
                 continue
             spec = {"kind": "train", "model": fam, "features": []}
