@@ -9,7 +9,12 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from models import neural as nn
+from models.neural import NEURAL_FAMILIES
+
 EARLY_STOP = 200
+NEURAL_MIN_ROWS = 2_000
+NEURAL_MAX_CELLS = 4e8
 
 
 def _threads() -> int:
@@ -262,6 +267,10 @@ FAMILIES: dict[str, ModelFamily] = {f.name: f for f in [
                 max_rows=300_000, description="Extremely randomized trees"),
     ModelFamily("linear", False, _linear_defaults, _linear_space, _linear_fit, _sk_predict, max_rows=2_000_000,
                 description="Logistic / ridge regression with one-hot + scaling"),
+    ModelFamily("realmlp", True, nn.realmlp_defaults, nn.realmlp_space, nn.realmlp_fit, nn.predict,
+                max_rows=5_000_000, description="RealMLP neural net, 8 members per fit (needs PyTorch + CUDA)"),
+    ModelFamily("tabm", True, nn.tabm_defaults, nn.tabm_space, nn.tabm_fit, nn.predict,
+                max_rows=5_000_000, description="TabM neural net, 32 weight-sharing members (needs PyTorch + CUDA)"),
 ]}
 
 
@@ -272,8 +281,9 @@ def get_family(name: str) -> ModelFamily:
         raise ValueError(f"Unknown model family {name!r}. Available: {sorted(FAMILIES)}") from None
 
 
-def baseline_families(n_rows: int, n_features: int) -> list[str]:
-    """Candidate families for a first pass, cheapest-strong first."""
+def baseline_families(n_rows: int, n_features: int, neural: bool = False) -> list[str]:
+    """Candidate families for a first pass, cheapest-strong first. `neural=True` (a usable CUDA GPU) adds the
+    neural families when the data is large enough to train them and small enough to keep in VRAM."""
     out = []
     for name in ("lgbm", "xgb", "catboost", "linear", "extratrees", "rf"):
         fam = FAMILIES[name]
@@ -282,4 +292,6 @@ def baseline_families(n_rows: int, n_features: int) -> list[str]:
         if name in ("rf", "extratrees") and n_rows * max(n_features, 1) > 3e7:
             continue
         out.append(name)
+    if neural and NEURAL_MIN_ROWS <= n_rows and n_rows * max(n_features, 1) <= NEURAL_MAX_CELLS:
+        out += [name for name in NEURAL_FAMILIES if n_rows <= FAMILIES[name].max_rows]
     return out

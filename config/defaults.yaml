@@ -33,6 +33,8 @@ loop:
   exploration_weight: 1.0         # UCB exploration constant
   tune_trials: 40
   tune_seconds: 1800
+  neural_tune_trials: 12          # RealMLP/TabM trials are minutes, not seconds
+  neural_tune_seconds: 7200
   ensemble_every: 6               # propose an ensemble after this many new successes
   bag_seeds: 3                    # seeds per fold when the agent refits its best configs (seed arm)
   keep_top_models: 10             # model binaries kept for top-N; predictions are always kept

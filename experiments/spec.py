@@ -13,6 +13,7 @@ from typing import Any
 from experiments.blending import SPACES
 from experiments.encoding import check_params
 from experiments.features import ORIGINAL_RECIPES, validate_recipes
+from models import neural
 from models.tabular import FAMILIES, get_family
 
 KINDS = ("train", "tune", "ensemble")
@@ -135,11 +136,26 @@ def fingerprint(spec: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(canonical, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _resolve_neural(spec: dict[str, Any], n_rows: int, gpu_caps: dict[str, bool], settings: dict) -> str:
+    """Neural nets use the GPU at any size; the CPU is only a fallback for small data."""
+    if not neural.torch_installed():
+        raise SpecError(f"{spec['model']} needs PyTorch, which is not installed (see requirements.txt)")
+    enabled = str(settings["resources"].get("use_gpu", "auto")).lower() not in ("false", "0", "no")
+    if spec["device"] != "cpu" and gpu_caps.get("torch", False) and (enabled or spec["device"] == "gpu"):
+        return "gpu"
+    if neural.cpu_too_slow(n_rows):
+        raise SpecError(f"{spec['model']} on {n_rows} rows needs a CUDA GPU; on the CPU it is limited to "
+                        f"{neural.CPU_MAX_ROWS} rows. Run `python main.py gpu --refresh` if CUDA should work here")
+    return "cpu"
+
+
 def resolve_resource(spec: dict[str, Any], n_rows: int, gpu_caps: dict[str, bool], settings: dict) -> str:
     """'gpu' only when the family has working GPU kernels here and the data is big enough to benefit."""
     if spec["kind"] == "ensemble":
         return "cpu"
     family = FAMILIES[spec["model"]]
+    if spec["model"] in neural.NEURAL_FAMILIES:
+        return _resolve_neural(spec, n_rows, gpu_caps, settings)
     if spec["device"] == "cpu" or not family.gpu_capable:
         return "cpu"
     lib = {"xgb": "xgboost", "catboost": "catboost"}.get(spec["model"])
