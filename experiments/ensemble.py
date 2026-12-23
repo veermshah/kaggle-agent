@@ -15,9 +15,10 @@ import numpy as np
 from scipy.special import logit
 from sklearn.linear_model import LogisticRegression
 
-from evaluation.metrics import fit_threshold
+from evaluation.metrics import Metric, fit_threshold
 from evaluation.validation import fold_ids, fold_split
-from experiments.blending import (L2_GRID, Objective, apply_linear, fit_linear, from_space, hill_climb, to_space)
+from experiments.blending import (L2_GRID, L2_GRID_REGRESSION, Objective, apply_linear, fit_linear, from_space,
+                                  hill_climb, to_space)
 from experiments.trainer import CVContext, CVResult, load_predictions, oof_mask
 
 log = logging.getLogger("kaggle_agent.ensemble")
@@ -33,8 +34,11 @@ def _platt(p_fit: np.ndarray, y_fit: np.ndarray) -> Callable[[np.ndarray], np.nd
     return lambda p: lr.predict_proba(x(p))[:, 1]
 
 
-def blend_space(spec: dict[str, Any]) -> str:
-    """The space members are averaged in. rank_mean is the older name for a mean in rank space."""
+def blend_space(spec: dict[str, Any], metric: Metric | None = None) -> str:
+    """The space members are averaged in. rank_mean is the older name for a mean in rank space. RMSLE is always
+    blended on logs: on raw values a few large targets decide the weights and blends lose to their best member."""
+    if metric is not None and metric.name == "rmsle":
+        return "log"
     if spec["method"] == "rank_mean":
         return "rank"
     return spec.get("space", "logit" if spec["method"] == "stack" else "prob")
@@ -75,7 +79,7 @@ class WeightedBlend:
     """mean / rank_mean / hill_climb: weights summing to one, applied in the blend space."""
 
     def __init__(self, ctx: CVContext, spec: dict[str, Any], Z: list[np.ndarray], groups: np.ndarray):
-        self.ctx, self.spec, self.Z, self.space = ctx, spec, Z, blend_space(spec)
+        self.ctx, self.spec, self.Z, self.space = ctx, spec, Z, blend_space(spec, ctx.metric)
 
     def fit(self, rows: np.ndarray) -> np.ndarray:
         m = len(self.Z)
@@ -99,6 +103,8 @@ class LinearStack:
     def __init__(self, ctx: CVContext, spec: dict[str, Any], Z: list[np.ndarray], groups: np.ndarray):
         self.ctx, self.groups = ctx, groups
         self.X, self.y = np.column_stack(Z), ctx.data.y
+        self.space = "log" if blend_space(spec, ctx.metric) == "log" else None
+        self.target = to_space(ctx.task, "log", self.y) if self.space else self.y
         self.ids = fold_ids(groups)
         self.cache: dict[tuple, np.ndarray] = {}      # (excluded groups, l2) -> coefficients
         self.chosen: list[float] = []
@@ -108,9 +114,13 @@ class LinearStack:
         if key not in self.cache:
             rows = (self.groups >= 0) & ~np.isin(self.groups, excluded)
             near = [c for (e, _), c in self.cache.items() if e == key[0]]     # warm start from the last strength
-            self.cache[key] = fit_linear(self.ctx.task, self.X[rows], self.y[rows], l2,
+            self.cache[key] = fit_linear(self.ctx.task, self.X[rows], self.target[rows], l2,
                                          start=near[-1] if near else None)
         return self.cache[key]
+
+    def _predict(self, coef: np.ndarray, X: np.ndarray) -> np.ndarray:
+        out = apply_linear(self.ctx.task, X, coef)
+        return from_space(self.ctx.task, self.space, out) if self.space else out
 
     def _inner_score(self, outer: tuple[int, ...], l2: float) -> float:
         """Every remaining group is predicted by a model fit without it and without the outer group. The
@@ -119,7 +129,7 @@ class LinearStack:
         pred = np.full(len(self.y), np.nan)
         for g in inner:
             rows = self.groups == g
-            pred[rows] = apply_linear(self.ctx.task, self.X[rows], self._coef((*outer, g), l2))
+            pred[rows] = self._predict(self._coef((*outer, g), l2), self.X[rows])
         rows = ~np.isnan(pred)
         if self.ctx.metric.needs == "label" and self.ctx.task == "binary":   # smooth stand-in for label metrics
             p = np.clip(np.where(self.y[rows] == 1, pred[rows], 1 - pred[rows]), 1e-15, 1)
@@ -130,14 +140,15 @@ class LinearStack:
     def fit(self, rows: np.ndarray) -> np.ndarray:
         outer = tuple(g for g in self.ids if not (rows & (self.groups == g)).any())
         inner = [g for g in self.ids if g not in outer]
-        grid = sorted(L2_GRID, reverse=True)          # strong to weak: each fit warm-starts the next
+        strengths = L2_GRID_REGRESSION if self.ctx.task == "regression" else L2_GRID
+        grid = sorted(strengths, reverse=True)        # strong to weak: each fit warm-starts the next
         scores = [self._inner_score(outer, l2) for l2 in grid] if len(inner) > 1 else [0.0]
         l2 = grid[int(np.argmax(scores))]             # ties go to the stronger penalty
         self.chosen.append(l2)
         return self._coef(outer, l2)
 
     def apply(self, coef: np.ndarray, Z: list[np.ndarray]) -> np.ndarray:
-        return apply_linear(self.ctx.task, np.column_stack(Z), coef)
+        return self._predict(coef, np.column_stack(Z))
 
     def describe(self, coef: np.ndarray) -> list[float]:
         return [float(a) for a in coef[:-1]]
@@ -179,11 +190,11 @@ class MulticlassStack:
 
 def run_ensemble(ctx: CVContext, spec: dict[str, Any], members: list[dict]) -> tuple[CVResult, dict[str, Any]]:
     check_ensemble(ctx, spec, members)
-    method, space, task, y = spec["method"], blend_space(spec), ctx.task, ctx.data.y
+    method, space, task, y = spec["method"], blend_space(spec, ctx.metric), ctx.task, ctx.data.y
     loaded = [load_predictions(ctx.ws.experiment_dir(m["id"])) for m in members]
     mask = np.logical_and.reduce([oof_mask(p["oof"]) for p in loaded])
     have_hold = all(p["holdout"] is not None for p in loaded)
-    if method == "stack" and task == "regression":
+    if method == "stack" and task == "regression" and space != "log":
         space = "prob"
 
     Z = []

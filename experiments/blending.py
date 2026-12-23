@@ -20,6 +20,7 @@ EXACT_AUC_ROWS = 20_000       # below this, exact AUC is just as fast as the bin
 SLOW_METRIC_ROWS = 100_000    # search subsample for metrics without a fast implementation
 # Ridge strengths for the stacker, per row, so the same grid suits 800 rows and 800k rows.
 L2_GRID = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
+L2_GRID_REGRESSION = L2_GRID + (1.0, 10.0)     # with few rows, only a near-average survives outliers
 
 
 def ranks(p: np.ndarray) -> np.ndarray:
@@ -29,13 +30,16 @@ def ranks(p: np.ndarray) -> np.ndarray:
 
 def to_space(task: str, space: str, p: np.ndarray) -> np.ndarray:
     """Map predictions to the space they are averaged in. 'logit' weighs confident predictions properly
-    (averaging probabilities shrinks them towards the middle); 'rank' ignores calibration altogether."""
+    (averaging probabilities shrinks them towards the middle); 'rank' ignores calibration altogether; 'log' suits
+    relative errors, where being 10% off matters the same for small and large targets."""
     if space == "rank":
         return ranks(p)
     if space == "logit" and task == "binary":
         return logit(np.clip(p, 1e-7, 1 - 1e-7))
     if space == "logit" and task == "multiclass":
         return np.log(np.clip(p, 1e-9, 1.0))
+    if space == "log":
+        return np.log1p(np.clip(p, 0, None))
     return np.asarray(p, dtype=float)
 
 
@@ -44,6 +48,8 @@ def from_space(task: str, space: str, z: np.ndarray) -> np.ndarray:
         return expit(z)
     if space == "logit" and task == "multiclass":
         return np.exp(log_softmax(z, axis=1))
+    if space == "log":
+        return np.expm1(z)
     if task == "multiclass":
         return z / z.sum(axis=1, keepdims=True)
     return z
