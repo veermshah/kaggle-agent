@@ -10,12 +10,14 @@ import numpy as np
 import pandas as pd
 
 from models import gentf
+from models import glmboost as gb
 from models import neural as nn
 from models.neural import NEURAL_FAMILIES
 
 EARLY_STOP = 200
 NEURAL_MIN_ROWS = 2_000
 NEURAL_MAX_CELLS = 4e8
+GLMBOOST_MIN_ROWS = 5_000
 
 
 def _threads() -> int:
@@ -268,6 +270,9 @@ FAMILIES: dict[str, ModelFamily] = {f.name: f for f in [
                 max_rows=300_000, description="Extremely randomized trees"),
     ModelFamily("linear", False, _linear_defaults, _linear_space, _linear_fit, _sk_predict, max_rows=2_000_000,
                 description="Logistic / ridge regression with one-hot + scaling"),
+    ModelFamily("glmboost", True, gb.glmboost_defaults, gb.glmboost_space, gb.glmboost_fit, gb.glmboost_predict,
+                max_rows=3_000_000, description="Shallow trees boosted from a linear model on per-value target encodings "
+                                                "(binary / regression; strong on near-additive data)"),
     ModelFamily("realmlp", True, nn.realmlp_defaults, nn.realmlp_space, nn.realmlp_fit, nn.predict,
                 max_rows=5_000_000, description="RealMLP neural net, 8 members per fit (needs PyTorch + CUDA)"),
     ModelFamily("tabm", True, nn.tabm_defaults, nn.tabm_space, nn.tabm_fit, nn.predict,
@@ -284,9 +289,10 @@ def get_family(name: str) -> ModelFamily:
         raise ValueError(f"Unknown model family {name!r}. Available: {sorted(FAMILIES)}") from None
 
 
-def baseline_families(n_rows: int, n_features: int, neural: bool = False) -> list[str]:
+def baseline_families(n_rows: int, n_features: int, neural: bool = False, task: str | None = None) -> list[str]:
     """Candidate families for a first pass, cheapest-strong first. `neural=True` (a usable CUDA GPU) adds the
-    neural families when the data is large enough to train them and small enough to keep in VRAM."""
+    neural families when the data is large enough to train them and small enough to keep in VRAM. glmboost needs
+    a binary or regression `task` and enough rows for per-value target rates."""
     out = []
     for name in ("lgbm", "xgb", "catboost", "linear", "extratrees", "rf"):
         fam = FAMILIES[name]
@@ -295,6 +301,8 @@ def baseline_families(n_rows: int, n_features: int, neural: bool = False) -> lis
         if name in ("rf", "extratrees") and n_rows * max(n_features, 1) > 3e7:
             continue
         out.append(name)
+    if task in ("binary", "regression") and GLMBOOST_MIN_ROWS <= n_rows <= FAMILIES["glmboost"].max_rows:
+        out.append("glmboost")
     if neural and NEURAL_MIN_ROWS <= n_rows and n_rows * max(n_features, 1) <= NEURAL_MAX_CELLS:
         out += [name for name in NEURAL_FAMILIES if n_rows <= FAMILIES[name].max_rows]
     return out

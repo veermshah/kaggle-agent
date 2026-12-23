@@ -8,7 +8,7 @@ FAMILY_LABELS = {
     "lgbm": "LightGBM", "xgb": "XGBoost", "catboost": "CatBoost", "linear": "Linear model", "rf": "Random forest",
     "extratrees": "Extra trees", "ensemble": "Ensemble", "realmlp": "RealMLP neural net", "tabm": "TabM neural net",
     "gentf": "GenTF generative transformer",
-    "tabicl": "TabICL", "tabpfn": "TabPFN",
+    "glmboost": "GLMBoost", "tabicl": "TabICL", "tabpfn": "TabPFN",
 }
 
 # name -> (label, explanation)

@@ -131,7 +131,7 @@ class HeuristicAgent:
             secs.setdefault(fam, NEURAL_SECONDS)
         secs.setdefault("gentf", max(120.0, GENTF_SECONDS_PER_CELL * ctx.n_train_rows * ctx.n_features))
 
-        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural):
+        for fam in baseline_families(ctx.n_train_rows, ctx.n_features, neural=use_neural, task=ctx.task_type):
             if fam in tried_families:
                 continue
             spec = {"kind": "train", "model": fam, "features": []}

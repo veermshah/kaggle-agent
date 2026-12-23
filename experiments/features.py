@@ -15,7 +15,7 @@ import pandas as pd
 
 from competitions.tabular import TabularData
 from experiments.encoding import (DEFAULT_N_PAIRS, DEFAULT_SMOOTHING, EncodingPlan, combine, factorize,
-                                  split_key)
+                                  known_part, numeric_part, parse_part, split_key)
 
 RECIPES = {
     "missing_indicators": "binary is-missing flags plus a per-row missing count",
@@ -205,7 +205,14 @@ def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes
 
     def raw_codes(c: str) -> np.ndarray:
         if c not in raw:
-            raw[c] = factorize(df[c] if c in df.columns else X[c])
+            part = None if c in names else parse_part(c)
+            column = part[2] if part else c
+            values = df[column] if column in df.columns else X[column]
+            if part:
+                if not pd.api.types.is_numeric_dtype(values):
+                    raise ValueError(f"{c}: digit keys need a numeric column")
+                values = pd.Series(numeric_part(values.to_numpy(dtype=float, na_value=np.nan), part[0], part[1]))
+            raw[c] = factorize(values)
         return raw[c]
 
     for key in params.get("te_columns", []):
@@ -219,7 +226,7 @@ def _encoding_plan(data: TabularData, df: pd.DataFrame, X: pd.DataFrame, recipes
     pair_columns: list[str] = []
     if "te_pairs" in recipes:
         pair_columns = params.get("te_pair_columns") or numeric + categorical
-        unknown = [c for c in pair_columns if c not in names]
+        unknown = [c for c in pair_columns if not known_part(c, names)]
         if unknown:
             raise ValueError(f"te_pair_columns: unknown column(s) {unknown}")
         pair_columns = [c for c in pair_columns if raw_codes(c).max() > 0]

@@ -181,7 +181,7 @@ run `python main.py resume`.
 
 | arm | what it does |
 |---|---|
-| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), plus RealMLP and TabM when PyTorch sees a CUDA GPU; on binary tasks with 20,000+ rows then GenTF, a generative transformer (~45 min for 700k rows x 27 features) |
+| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), GLMBoost (binary / regression, 5,000+ rows), plus RealMLP and TabM when PyTorch sees a CUDA GPU; on binary tasks with 20,000+ rows then GenTF, a generative transformer (~45 min for 700k rows x 27 features) |
 | `tune:<family>` | Optuna TPE + median pruning on the two strongest families and the best neural one, which gets fewer, longer trials (study persisted, resumable, warm-started) |
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
 | `target:` | log1p target for skewed non-negative regression targets |
@@ -381,7 +381,7 @@ config/                defaults.yaml (+ optional local.yaml)
 core/                  settings, workspace, compliance gates, resources/GPU, process control, versioning
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
-models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), neural nets (RealMLP/TabM/GenTF), vision (PyTorch)
+models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF), vision (PyTorch)
 experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy
@@ -412,6 +412,15 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   | `te_smoothing` | 20 | one strength, or up to four (one feature each) |
   | `te_stats` | mean | add `"count"` for value frequencies |
   | `te_n_pairs`, `te_pair_columns` | 12, all columns | for the `te_pairs` recipe, which picks interacting pairs inside each training fold |
+
+  Wherever a column name goes, a digit key of a numeric column works too: `floor(A)`, `digit(A)` (first decimal),
+  `bin20(A)` (quantile bins), `lead2(A)` and `last1(A)` (first / last digits), e.g. `["floor(A)+floor(B)", "digit(A)"]`.
+
+- The `glmboost` family suits near-additive synthetic data: a logistic (or ridge) regression on nested encodings
+  of every value, integer part, digit and the best coarse pairs, then 4-leaf trees that start from its margin. It makes
+  all encodings itself, so it needs no features. Params: LightGBM's, plus `booster` (`lgbm`, or `xgb` for the GPU),
+  `n_pairs`, `te_smoothing`, `glm_c` / `glm_alpha`, `pairs_to_trees`, `n_inner`, and `early_stopping: false` for a
+  fixed `n_estimators`. When interactions dominate, raise `num_leaves` or stay with a normal GBDT.
 
 - Ensemble spec fields: `members` (used exactly as listed) or `top_k` for an automatic, family-diverse pick;
   `max_corr` (0.9999, automatic picks only); `method` `hill_climb`, `mean`, `rank_mean` or `stack`; `space` `prob`,
