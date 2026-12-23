@@ -292,6 +292,25 @@ and strip secret-looking environment variables (and skip `.env`):
 For fully unrestricted Python, run the whole system inside a container or WSL distro that has no
 credentials mounted.
 
+## Live status for the public site
+
+`python main.py publish` keeps a public website up to date with what the agent is doing: scores, models tried,
+submissions, leaderboard rank, GPU/CPU load. It works alongside the daemon, only reads the database, and covers every
+real competition at once (simulated ones are left out).
+
+```powershell
+python main.py publish --dry-run     # print exactly what would be sent; no network, nothing written
+python main.py publish --once        # send one snapshot
+python main.py publish               # keep sending: on every change, at least every 30 s; Ctrl+C stops
+```
+
+Set the site address in the git-ignored `config/local.yaml` (`publish: {url: https://...}`) and save the site's token
+to `config/site_token.txt` (also git-ignored), or use `KAGGLE_AGENT_PUBLISH_URL` and `KAGGLE_AGENT_PUBLISH_TOKEN`.
+
+The snapshot is an allow-list ([docs/live-snapshot.md](docs/live-snapshot.md)): no data, column names, feature code,
+hyperparameters, errors, paths or holdout scores. A hypothesis is shown only after the competition's deadline, and only
+when nothing in it looks like a path, token, name, column, code identifier or model setting.
+
 ## Submissions
 
 - Files are built from test predictions in the exact sample-submission layout: column names and order,
@@ -353,6 +372,7 @@ experiments/           specs, features, trainer, tuning, ensembling, service, sc
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring)
 tracking/              SQLite store, Markdown report
+publishing/            live snapshot for the public site (docs/live-snapshot.md) and the loop that posts it
 dashboard/             Streamlit app
 tests/                 pytest suite (mock data + mocked Kaggle API; no credentials)
 workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, logs, submissions (git-ignored)

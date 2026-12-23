@@ -572,6 +572,18 @@ def cmd_serve(args):
     serve(args.host, args.port)
 
 
+@command("publish")
+def cmd_publish(args):
+    from publishing import publisher
+    if args.dry_run:
+        return publisher.preview(include_simulated=args.include_mock)
+    stdout = sys.stdout   # the Kaggle client redirects stdout while a background lookup runs
+    try:
+        return publisher.run(once=args.once, include_simulated=args.include_mock)
+    finally:
+        sys.stdout = stdout
+
+
 @command("worker")
 def cmd_worker(args):
     from experiments.service import execute
@@ -743,6 +755,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("serve", help="HTTP JSON API for remote agents (token required)")
     sp.add_argument("--host", default="127.0.0.1")
     sp.add_argument("--port", type=int, default=8765)
+    sp = sub.add_parser("publish", help="send live progress to the public site (all competitions)")
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="publish a single snapshot and exit")
+    mode.add_argument("--dry-run", action="store_true", help="print the snapshot; no network, nothing written")
+    sp.add_argument("--include-mock", action="store_true", help="also publish simulated (local) competitions")
     sp = sub.add_parser("worker", help="(internal) run one experiment")
     sp.add_argument("--exp-id", type=int, required=True)
     return p
@@ -750,7 +767,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("submit", "approve"), ("rules", "set"),
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
-                   ("research", None), ("sandbox-exec", None), ("original", "add")}
+                   ("research", None), ("sandbox-exec", None), ("original", "add"), ("publish", None)}
 
 
 def _agent_forbidden(args) -> bool:
@@ -769,7 +786,8 @@ def run(argv: list[str] | None = None) -> tuple[int, dict]:
     if _agent_forbidden(args):
         return 1, {"ok": False, "command": args.cmd,
                    "error": "This command is reserved for the human operator and is refused for research agents."}
-    logging.basicConfig(level=logging.INFO if args.verbose or args.cmd in ("worker", "loop", "resume", "baseline", "research")
+    logging.basicConfig(level=logging.INFO if args.verbose or args.cmd in ("worker", "loop", "resume", "baseline", "research",
+                                                                                  "publish")
                         else logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
