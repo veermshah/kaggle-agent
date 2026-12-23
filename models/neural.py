@@ -201,7 +201,7 @@ def _auto_batch(n: int, arch: str) -> int:
 def _auto_epochs(n: int, batch: int, arch: str) -> int:
     """Small data needs many epochs, large data a fixed number of steps. Beyond ~16 epochs on 500k rows both
     architectures start to overfit, so more time is better spent on seeds."""
-    steps, most = (8_000, 200) if arch == "realmlp" else (6_000, 150)
+    steps, most = (8_000, 200) if arch == "realmlp" else (4_000, 100)
     return int(np.clip(round(steps * batch / n), 16 if n < 1_500_000 else 8, most))
 
 
