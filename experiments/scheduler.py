@@ -139,9 +139,12 @@ class Scheduler:
         return True
 
     def _converged(self, ctx) -> bool:
-        finished = [e for e in ctx.experiments if e["status"] == "succeeded"]
+        """Only results of this run count: restarting the daemon is a decision to keep looking, and used to end
+        at once because the previous run's flat stretch was still in the history."""
+        since = datetime.fromtimestamp(self.started, timezone.utc).isoformat(timespec="seconds")
+        finished = [e for e in ctx.experiments if e["status"] == "succeeded" and (e["finished_at"] or "") >= since]
         limit = int(self.loop["stop_after_no_improvement"])
-        if len(finished) < limit:
+        if limit <= 0 or len(finished) < limit:
             return False
         return not any(e["improved"] for e in finished[-limit:])
 

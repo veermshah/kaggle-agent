@@ -25,8 +25,11 @@ every experiment so far (scores are local cross-validation; never optimise for t
 Propose up to {n} NEW experiments that are most likely to improve the CV {metric} ({direction}).
 Each needs a falsifiable hypothesis. Do not repeat experiments already listed.
 Allowed spec fields: kind ({kinds}), model ({models}), params (scalar hyperparameters), features ({recipes}),
-feature_params, target_transform (none|log1p, regression only), seed, n_trials/timeout (tune), method/top_k/calibrate
-(ensemble).
+feature_params, target_transform (none|log1p, regression only), seed, n_trials/timeout (tune), and for ensembles
+method (hill_climb|mean|rank_mean|stack), members (experiment ids, all used), top_k, space (prob|logit|rank),
+allow_negative (hill_climb in logit space), max_corr, calibrate.
+feature_params.te_columns target-encodes (out-of-fold) the exact values of any raw column or combination, e.g.
+["Age", "Age+City"]; te_smoothing takes one or more strengths and te_stats ["count"] adds counts.
 Respond with ONLY a JSON object shaped exactly like this example (no other spec fields are accepted):
 {{"proposals": [{{"spec": {{"kind": "train", "model": "lgbm", "params": {{"num_leaves": 63, "learning_rate": 0.03}},
 "features": ["count_encoding", "missing_indicators"]}}, "hypothesis": "Deeper trees with frequency features capture

@@ -24,7 +24,11 @@ loop:
   max_experiments: 200
   max_attempts: 2                 # retries per experiment after crash/timeout
   poll_seconds: 5
-  min_improvement: 0.0002         # absolute metric change that counts as a real improvement
+  # What counts as a real improvement when judging approaches (never what is kept: the best CV always is).
+  # auto = the gain must exceed improvement_noise standard errors of the per-fold differences to the previous
+  # best, and 0.001% of the score. A number is a fixed change instead, scaled by |best| when that exceeds 1.
+  min_improvement: auto
+  improvement_noise: 1.0
   arm_patience: 3                 # non-improving experiments before an approach is parked
   exploration_weight: 1.0         # UCB exploration constant
   tune_trials: 40
@@ -33,7 +37,7 @@ loop:
   bag_seeds: 3                    # seeds per fold when the agent refits its best configs (seed arm)
   keep_top_models: 10             # model binaries kept for top-N; predictions are always kept
   exploration_budget: 0.35        # max share of max_experiments spent on revisit/retry arms
-  stop_after_no_improvement: 25   # finished experiments without a new best before the loop stops
+  stop_after_no_improvement: 60   # finished experiments in this run without a real improvement before it stops (0: never)
   proposals_per_round: 3
 
 custom_code:
