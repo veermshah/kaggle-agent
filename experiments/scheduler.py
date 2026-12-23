@@ -229,10 +229,18 @@ class Scheduler:
                 f"no improvement in the last {self.loop['stop_after_no_improvement']} experiments")
             return 0
         n = int(self.loop.get("proposals_per_round", 3))
-        queued = 0
         gpu_busy = any(r.resource == "gpu" for r in self.running.values())
-        proposals = (self.agent.propose(ctx, n, gpu_busy=gpu_busy) if hasattr(self.agent, "fallback")
-                     else self.agent.propose(ctx, n))
+        fallback = getattr(self.agent, "fallback", None)
+        queued = self._queue(self.agent.propose(ctx, n, gpu_busy=gpu_busy) if fallback else self.agent.propose(ctx, n))
+        if not queued and fallback:
+            queued = self._queue(fallback.propose(ctx, n))      # an LLM that repeats itself must not end the run
+        self.exhausted = queued == 0
+        if self.exhausted:
+            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
+        return queued
+
+    def _queue(self, proposals: list) -> int:
+        queued = 0
         for prop in proposals:
             try:
                 out = queue_experiment(self.ws, self.tracker, prop.spec, prop.hypothesis, arm=prop.arm,
@@ -242,9 +250,6 @@ class Scheduler:
                 continue
             if not out["duplicate"] and out["status"] == "queued":
                 queued += 1
-        self.exhausted = queued == 0
-        if self.exhausted:
-            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
         return queued
 
     def dispatch(self) -> None:
@@ -256,6 +261,8 @@ class Scheduler:
                     break  # another daemon owns the GPU
                 exp = self.tracker.claim_next(self.ws.slug, resource)
                 if exp is None:
+                    if resource == "gpu" and not any(r.resource == "gpu" for r in self.running.values()):
+                        self.gpu_lock.release()     # nothing to run on it: leave the GPU to other daemons
                     break
                 max_seconds = float(exp["spec"].get("max_seconds") or self.default_max_seconds)
                 if exp["kind"] == "tune":

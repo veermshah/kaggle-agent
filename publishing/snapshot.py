@@ -34,7 +34,7 @@ STALE_HEARTBEAT = 600.0      # same limit the scheduler uses to call a worker hu
 SPAWN_GRACE = 60.0           # a claimed experiment has no PID until its worker is spawned
 PRACTICE_AFTER = timedelta(days=365)   # Getting Started competitions carry a far-away placeholder deadline
 STATUSES = {"queued", "running", "succeeded", "failed", "timeout"}   # cancelled and blocked are not published
-SUBMISSION_STATUSES = {"submitting": "submitted", "submitted": "submitted", "scored": "scored", "error": "error"}
+SUBMISSION_STATUSES = {"submitting": "submitted", "uncertain": "submitted", "submitted": "submitted", "scored": "scored", "error": "error"}
 NO_POSITION = {"rank": None, "teams": None, "leader_score": None}
 
 
@@ -129,11 +129,12 @@ def research_since(ws: Workspace, tracker: Tracker, config: dict[str, Any], now:
 
 _PRIVATE = re.compile("|".join([
     r"[A-Za-z]:[\\/]", r"\\", r"~/", r"(?:^|[\s\"'(=])\.{0,2}/\w", r"\w+/[\w.\-]+/\w", r"\w+://",      # paths, URLs
+    r"\b(?:workspaces|runs|experiments|config|submissions)/", r"\w(?:Error|Exception)\b", r"\btraceback\b",
     r"\.(?:py|csv|npy|npz|json|ya?ml|db|log|txt|parquet|joblib|env|zip|md)\b",                         # file names
     r"\S+@\S+",                                                                                        # e-mail
     r"\b(?=[\w\-]*\d)(?=[\w\-]*[A-Za-z])[\w\-]{20,}", r"\b(?=\w*\d)[0-9a-f]{12,}\b",                   # tokens, hashes
     r"\b(?:sk|pk|ghp|gho|hf|kgat|xox[a-z]|eyj)[_\-]\w", r"\b(?:tokens?|secrets?|passwords?|api[ _\-]?keys?|bearer)\b",
-    r"hold[ _\-]?out", r"custom:", r"[A-Za-z0-9]_[A-Za-z0-9]",                      # code identifiers: feature modules etc.
+    r"h[eo]ld[ _\-]*out", r"custom:", r"[A-Za-z0-9]_[A-Za-z0-9]",                      # code identifiers: feature modules etc.
     r"\b(?:lr|learning rate|depth|leaves|trees|iterations|estimators|max bin|trials)\b\W*\d",         # settings, "lr 0.02"
     r"\d[\d,.]*k?\s+(?:leaves|trees|iterations|estimators|trials)\b",                               # "127 leaves"
 ]), re.IGNORECASE)
@@ -268,7 +269,7 @@ def _competition(ws: Workspace, tracker: Tracker, config: dict[str, Any], now: d
 def _experiment(comp: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
     key, spec = model_key(e["model_family"], e["kind"]), e["spec"] or {}
     note = None
-    if comp["public"]["status"] == "finished":
+    if comp["public"]["status"] == "finished" and not (e["arm"] or "").startswith("retry"):   # retries quote errors
         note = safe_note(e["hypothesis"], _private_words(comp["config"], spec, e["params"]))
     return {
         "id": e["id"], "competition": comp["public"]["slug"], "kind": e["kind"], "model": key,

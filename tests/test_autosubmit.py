@@ -165,7 +165,7 @@ def test_duplicates_are_refused_once_and_the_next_model_is_tried(make_comp, trac
 
 
 def test_failed_uploads_are_retried_a_limited_number_of_times(make_comp, tracker):
-    from competitions.kaggle_client import KaggleError
+    from competitions.kaggle_client import NotSubmittedError
 
     class Broken:
         simulated = True
@@ -174,7 +174,7 @@ def test_failed_uploads_are_retried_a_limited_number_of_times(make_comp, tracker
             return []
 
         def submit(self, *a):
-            raise KaggleError("503")
+            raise NotSubmittedError("400")
 
     ws = make_comp("binary")
     _authorize(ws)

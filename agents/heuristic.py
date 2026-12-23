@@ -145,7 +145,7 @@ class HeuristicAgent:
                 spec = {"kind": e["kind"], "model": e["model"], "features": e["features"],
                         "feature_params": e["feature_params"], "params": e["spec_params"],
                         "target_transform": e["target_transform"], "device": "cpu", "seed": e["seed"] + 1000}
-                out.append((Proposal(spec, f"Experiment {e['id']} failed on GPU ({e['error'][:80]}); the same "
+                out.append((Proposal(spec, f"Experiment {e['id']} failed on the GPU; the same "
                                            "configuration on CPU should run.", f"retry:{e['model']}",
                                      parent_id=e["id"]), secs.get(e["model"], default_secs) * 3))
 
