@@ -12,7 +12,7 @@ from test_autosubmit import AUC, _authorize, _fake
 from agents.command import CompositeAgent
 from competitions.kaggle_client import UPLOAD_FAILED, KaggleApiClient, KaggleError, NotSubmittedError
 from core.proc import PidLock
-from experiments.scheduler import Scheduler
+from experiments.scheduler import Scheduler, daemon_state
 from publishing.snapshot import safe_note
 from submissions.builder import SubmissionError
 from submissions.manager import SubmissionManager
@@ -199,6 +199,14 @@ def test_lock_of_a_dead_owner_whose_pid_was_reused_is_stale(tmp_path):
         assert lock.owner() is None and lock.acquire()
     finally:
         other.kill()
+
+
+def test_daemon_state_survives_a_half_written_file(comp):
+    path = comp.root / "daemon.json"
+    assert daemon_state(comp) is None
+    path.write_text("")
+    threading.Timer(.2, lambda: path.write_text('{"pid": 1}')).start()
+    assert daemon_state(comp)["pid"] == 1
 
 
 def test_repeating_llm_falls_back_to_the_heuristic(comp, tracker):

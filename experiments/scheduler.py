@@ -49,9 +49,16 @@ def request_stop(ws: Workspace, now: bool = False) -> None:
 
 def daemon_state(ws: Workspace) -> dict[str, Any] | None:
     path = ws.root / "daemon.json"
-    if not path.exists():
-        return None
-    state = json.loads(path.read_text())
+    for attempt in range(20):
+        try:
+            state = json.loads(path.read_text())
+            break
+        except FileNotFoundError:
+            return None
+        except (ValueError, PermissionError):       # the daemon is rewriting it right now
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
     state["alive"] = PidLock(ws.root / "daemon.lock").owner() is not None
     return state
 
