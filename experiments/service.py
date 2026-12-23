@@ -35,12 +35,15 @@ def _validation_version(ws: Workspace) -> str:
 
 
 def auto_members(tracker: Tracker, ws: Workspace, top_k: int) -> list[int]:
-    config = ws.load_config()
+    """Candidate pool for an automatic ensemble: the strongest models plus the best of every model family and
+    feature set. The ensemble step then picks top_k of them, dropping near-copies by OOF correlation."""
+    from experiments.ensemble import diverse_order
+    maximize = ws.load_config()["direction"] == "maximize"
     rows = [e for e in tracker.list_experiments(ws.slug, "succeeded", _validation_version(ws))
             if e["kind"] != "ensemble" and e["cv_score"] is not None]
-    rows.sort(key=lambda e: e["cv_score"], reverse=config["direction"] == "maximize")
-    # Over-select; the ensemble step drops near-duplicate members by OOF correlation.
-    return [e["id"] for e in rows[: top_k * 2]]
+    strongest = sorted(rows, key=lambda e: e["cv_score"], reverse=maximize)[:top_k]
+    pool = {e["id"] for e in diverse_order(rows, maximize)[: top_k * 2]} | {e["id"] for e in strongest}
+    return sorted(pool)
 
 
 def _check_te_columns(ws: Workspace, spec: dict[str, Any], config: dict[str, Any]) -> None:
@@ -71,6 +74,7 @@ def queue_experiment(ws: Workspace, tracker: Tracker, raw_spec: dict[str, Any], 
     _check_te_columns(ws, spec, config)
     if spec["kind"] == "ensemble" and not spec["members"]:
         spec["members"] = auto_members(tracker, ws, spec["top_k"])
+        spec["auto_members"] = True
         if len(spec["members"]) < 2:
             raise ExperimentError("Need at least two successful experiments before ensembling")
 
@@ -128,7 +132,7 @@ def _warm_start(tracker: Tracker, exp: dict, ws: Workspace) -> dict[str, Any] | 
 
 def execute(exp_id: int, tracker: Tracker | None = None) -> dict[str, Any]:
     """Run one experiment to completion in this process (normally a worker subprocess)."""
-    from experiments.ensemble import run_ensemble, select_members
+    from experiments.ensemble import DEFAULT_MAX_CORR, run_ensemble, select_members
     from experiments.trainer import cross_validate, load_context, save_result
     from experiments.tuning import run_tune
 
@@ -169,7 +173,9 @@ def execute(exp_id: int, tracker: Tracker | None = None) -> dict[str, Any]:
             candidates = [tracker.get_experiment(i) for i in spec["members"]]
             candidates = [c for c in candidates if c and c["status"] == "succeeded"
                           and c["validation_version"] == ctx.validation_version]
-            members = select_members(ctx, candidates, spec["top_k"])
+            # Explicitly listed members are the proposer's choice: use all of them, however similar.
+            members = (select_members(ctx, candidates, spec["top_k"], spec.get("max_corr", DEFAULT_MAX_CORR))
+                       if spec.get("auto_members") else candidates)
             result, extra = run_ensemble(ctx, spec, members)
         save_result(exp_dir, result, extra)
         monitor.stop()
