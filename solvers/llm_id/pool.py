@@ -19,7 +19,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from .labels import INDEX, LABELS
+from .labels import INDEX, LABELS, encode
 
 OPEN_LICENCE = re.compile(r"cc0|public domain|cc[ -]by|attribution(?!.*noncommercial)|\bmit\b|apache", re.I)
 CLOSED_LICENCE = re.compile(r"\bnc\b|-nc|non-?commercial|\bnd\b|-nd|no-?deriv", re.I)
@@ -104,6 +104,13 @@ def select(df, train, log=print):
     step("not a duplicate or a train passage", ~key.duplicated() & ~key.isin(set(train["text"].map(norm))))
     step("not on a training prompt", ~train_overlap(df["text"], train)[1])
     return df
+
+
+def load(path, per_model, seed=0):
+    """(texts, labels) with at most per_model random passages of each model."""
+    p = pd.read_parquet(path, columns=["text", "model"]).sample(frac=1, random_state=seed)
+    p = p.groupby("model").head(per_model)
+    return p["text"].tolist(), encode(p["model"])
 
 
 def from_claude_api(path):

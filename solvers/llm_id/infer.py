@@ -19,6 +19,7 @@ import pandas as pd
 
 from . import members
 from .labels import LABELS, encode
+from .pool import load
 from .stack import Blend
 
 
@@ -63,6 +64,8 @@ def main(argv=None):
     p.add_argument("--train")
     p.add_argument("--test", required=True)
     p.add_argument("--oof")
+    p.add_argument("--pool", help="pool parquet, when oof.npz has a pool_ngram member")
+    p.add_argument("--pool-per-model", type=int, default=1000)
     p.add_argument("--reader", action="append", default=[], metavar="NAME=ADAPTER;BASE;OOF")
     p.add_argument("--out", default="submission.parquet")
     p.add_argument("--hours", type=float, default=8.0)
@@ -83,6 +86,9 @@ def main(argv=None):
     oof = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
     scores = members.fit_predict(d.text.to_numpy(object), y, texts, a.threads)
     write_submission(test.id, np.array(LABELS)[blend(oof, y, scores).argmax(1)], a.out)
+    if a.pool and "pool_ngram" in oof:
+        scores["pool_ngram"] = members.pool_ngram(d.text.to_numpy(object), y, texts, *load(a.pool, a.pool_per_model))
+        write_submission(test.id, np.array(LABELS)[blend(oof, y, scores).argmax(1)], a.out)
     print(f"stylometry done at {time.time() - t0:.0f} s", flush=True)
     for spec in a.reader:
         name, rest = spec.split("=", 1)

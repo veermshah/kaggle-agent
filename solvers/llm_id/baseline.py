@@ -19,6 +19,7 @@ from . import members
 from .cv import balanced_accuracy, bootstrap_ci, prompt_folds, report
 from .features import stylometry
 from .labels import K, encode
+from .pool import load
 from .stack import Blend, log_softmax, mix_experiment, tune_bias
 
 
@@ -30,7 +31,7 @@ def member_oof(texts, y, prompts, folds, threads=3, pool=None, log=print):
         assert not set(prompts[tr]) & set(prompts[te]), "a prompt is on both sides of the split"
         scores = members.fit_predict(texts[tr], y[tr], texts[te], threads, style=(S[tr], S[te]))
         if pool is not None:
-            scores["pool_ngram"] = members.pool_ngram(texts[tr], y[tr], texts[te], pool["text"].tolist(), encode(pool["model"]))
+            scores["pool_ngram"] = members.pool_ngram(texts[tr], y[tr], texts[te], *pool)
         for name, z in scores.items():
             oof.setdefault(name, np.zeros((len(y), K)))[te] = z
         log(f"fold {f}: {time.time() - t0:.0f} s")
@@ -75,7 +76,8 @@ def main(argv=None):
     p.add_argument("cmd", choices=["cv"])
     p.add_argument("--train", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--pool")
+    p.add_argument("--pool", help="parquet from solvers.llm_id.pool")
+    p.add_argument("--pool-per-model", type=int, default=1000)
     p.add_argument("--extra", nargs="*", default=[])
     p.add_argument("--reuse", action="store_true", help="reuse DIR/oof.npz member scores")
     p.add_argument("--nested", action="store_true")
@@ -93,7 +95,7 @@ def main(argv=None):
         assert (z["folds"] == folds).all() and (z["ids"] == ids).all(), "saved OOF uses other folds"
         oof = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
     else:
-        oof = member_oof(texts, y, prompts, folds, a.threads, pd.read_parquet(a.pool) if a.pool else None)
+        oof = member_oof(texts, y, prompts, folds, a.threads, load(a.pool, a.pool_per_model) if a.pool else None)
         np.savez_compressed(out / "oof.npz", ids=ids, folds=folds, y=y, **{"m_" + k: v.astype(np.float32) for k, v in oof.items()})
     for path in a.extra:
         oof[Path(path).stem] = load_extra(path, ids)
