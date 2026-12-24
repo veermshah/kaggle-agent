@@ -3,6 +3,7 @@
 import { useRef, type KeyboardEvent } from "react";
 import { formatDate, formatInt, formatScore, formatSpan, isBetter, ordinal, topPercent } from "@/lib/format";
 import type { Competition, Snapshot, Submission } from "@/lib/snapshot";
+import { byStanding } from "@/lib/status";
 import { TimeAgo, useClock, useTimeZone } from "./clock";
 import { DotPlot, type DotRow } from "./DotPlot";
 import { StepChart } from "./StepChart";
@@ -26,7 +27,7 @@ export function Competitions({
   onSelect: (slug: string) => void;
 }) {
   const tabs = useRef<HTMLDivElement>(null);
-  const { competitions } = snapshot;
+  const competitions = [...snapshot.competitions].sort(byStanding);
   const current = competitions.find((c) => c.slug === selected) ?? competitions[0];
 
   function onKey(event: KeyboardEvent) {

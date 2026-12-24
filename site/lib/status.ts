@@ -1,4 +1,4 @@
-import type { Experiment, RunningJob, Snapshot } from "./snapshot";
+import type { Competition, Experiment, RunningJob, Snapshot } from "./snapshot";
 
 export const OFFLINE_AFTER_MS = 3 * 60 * 1000;
 
@@ -38,4 +38,15 @@ export function bubbleRole(e: Experiment): "best" | "done" | "now" | "todo" | "f
   if (e.status === "succeeded") return "done";
   if (e.status === "running") return "now";
   return e.status === "queued" ? "todo" : "failed";
+}
+
+type Standing = Pick<Competition, "status" | "rank" | "teams">;
+
+/** Most interesting race first: open ones with a rank (best standing first), then other ranked ones, then those
+    the agent has not entered yet. */
+export function byStanding(a: Standing, b: Standing): number {
+  const place = (c: Standing) => (c.rank && c.teams ? c.rank / c.teams : null);
+  const [x, y] = [place(a), place(b)];
+  if (x === null || y === null) return Number(x === null) - Number(y === null);
+  return Number(b.status === "live") - Number(a.status === "live") || x - y;
 }

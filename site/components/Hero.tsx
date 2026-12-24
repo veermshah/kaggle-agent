@@ -3,15 +3,16 @@
 import type { ReactNode } from "react";
 import { formatInt, topPercent } from "@/lib/format";
 import type { Competition, Snapshot } from "@/lib/snapshot";
+import { byStanding } from "@/lib/status";
 import { RaceTrack } from "./RaceTrack";
 
 type Race = Competition & { rank: number; teams: number };
 
-/** Races with a standing. Open competitions come first, then whichever the agent is doing best in. */
+/** Races with a standing. */
 function races(snapshot: Snapshot | null): Race[] {
   return (snapshot?.competitions ?? [])
     .flatMap((c) => (c.rank && c.teams ? [{ ...c, rank: c.rank, teams: c.teams }] : []))
-    .sort((a, b) => Number(b.status === "live") - Number(a.status === "live") || a.rank / a.teams - b.rank / b.teams);
+    .sort(byStanding);
 }
 
 const shortTitle = (title: string) => title.split(" - ")[0];
