@@ -76,8 +76,12 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
     for i in (1..order.len()).rev() {
         order.swap(i, rng.below(i + 1));
     }
+    // Puzzles without a proper program come first.
+    let lacking: Vec<bool> = puzzles.iter().map(|p| store.best(p).is_none_or(|b| b.len() > MOST_VALUES)).collect();
+    order.sort_by_key(|&i| !lacking[i]);
+    let rounds = |(p, &lacks): (&Puzzle, &bool)| if lacks { 0 } else { done.get(&p.id).copied().unwrap_or(0) };
     let queue = Mutex::new(Queue {
-        rounds: puzzles.iter().map(|p| done.get(&p.id).copied().unwrap_or(0)).collect(),
+        rounds: puzzles.iter().zip(&lacking).map(rounds).collect(),
         busy: vec![false; puzzles.len()],
         broken_off: puzzles.iter().map(|p| store.running(&p.id).is_some()).collect(),
         order,
