@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .cv import balanced_accuracy, prompt_folds
+from .cv import balanced_accuracy, bootstrap_ci, prompt_folds
 from .grouping import group_passages, virtual_tests
 from .labels import K, LABELS, encode
 
@@ -61,7 +61,9 @@ class Config:
     stage1_per_model: int = 4000        # pool passages per model per epoch (rare models are weighted up)
     stage1_epochs: float = 1.0
     stage2_epochs: float = 2.0
-    lr: float = 1e-4                    # LoRA; the heads use 10x; stage 2 uses half of both
+    lr: float = 1e-4                    # LoRA; stage 2 uses half of both rates
+    head_lr: float = 1e-4               # norms and heads; 1e-3 made the loss climb after warmup (65,000 inputs per class)
+    max_packs: int = 0                  # stop a stage after this many packs (0: no limit); for learning-rate tests
     checkpointing: bool = True          # recompute activations: about 30% slower, far less memory
     seed: int = 0
     centred_weight: float = 0.25        # share of the centred head in the final log-probability
@@ -373,7 +375,7 @@ def plan_packs(tokens, prompts, y, cfg, stage):
         part = make_packs(make_groups(prompts, rng, rows=epoch_rows(y, cfg, stage, rng)), tokens.lengths, cfg.pack_tokens)
         packs += part[: max(1, int(len(part) * min(1.0, epochs)))]
         epochs, e = epochs - 1, e + 1
-    return packs
+    return packs[: cfg.max_packs] if cfg.max_packs else packs
 
 
 def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf, save_every=600, log=say):
@@ -392,7 +394,7 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
     params, lr = trainable(model), cfg.lr * (0.5 if stage == 2 else 1.0)
     lora = [p for n, p in params.items() if n.endswith((".A", ".B"))]
     head = [p for n, p in params.items() if not n.endswith((".A", ".B"))]
-    opt = torch.optim.AdamW([{"params": lora, "lr": lr}, {"params": head, "lr": 10 * lr}], weight_decay=0.01)
+    opt = torch.optim.AdamW([{"params": lora, "lr": lr}, {"params": head, "lr": cfg.head_lr * (0.5 if stage == 2 else 1.0)}], weight_decay=0.01)
     warm = max(1, steps // 10)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, max(0, s - warm) / max(1, steps - warm)))))
@@ -412,7 +414,7 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
     model.train()
     torch.manual_seed(cfg.seed + start)
     t0 = saved = time.time()
-    n_tok, avg = 0, None
+    n_tok, avg, best, hits, seen_rows, norm = 0, None, math.inf, 0, 0, 0.0
     for i in range(start, len(packs)):
         rows, batch, spans, group = collate(tokens, packs[i], cfg.mode == "joint", dev)
         target = torch.tensor(y[rows], device=dev)
@@ -425,9 +427,15 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
             raise RuntimeError(f"loss is not finite at pack {i}")
         (loss / cfg.accumulate).backward()
         n_tok += batch["input_ids"].numel()
+        hits += int((plain.argmax(1) == target).sum())
+        seen_rows += len(rows)
         avg = loss.item() if avg is None else 0.98 * avg + 0.02 * loss.item()
+        if i - start > 100:                                  # by then the running mean has forgotten its first value
+            best = min(best, avg)
+            if avg > best + 0.4:
+                raise RuntimeError(f"diverging at pack {i}: loss {avg:.2f} after {best:.2f}; lower the learning rates")
         if (i + 1) % cfg.accumulate == 0 or i + 1 == len(packs):
-            torch.nn.utils.clip_grad_norm_(params.values(), 1.0)
+            norm = float(torch.nn.utils.clip_grad_norm_(params.values(), 1.0))
             opt.step()
             sched.step()
             opt.zero_grad(set_to_none=True)
@@ -439,16 +447,18 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
             if now - saved > save_every:
                 checkpoint(i + 1)
                 saved = now
-        if (i + 1) % max(1, len(packs) // 20) == 0:
+        if (i + 1) % max(1, len(packs) // 40) == 0:
             rate = n_tok / (time.time() - t0)
-            log(f"  stage {stage} pack {i + 1}/{len(packs)} loss {avg:.3f} {rate:.0f} tokens/s, "
+            log(f"  stage {stage} pack {i + 1}/{len(packs)} loss {avg:.3f} accuracy {hits / seen_rows:.3f} "
+                f"gradient {norm:.2f} {rate:.0f} tokens/s, "
                 f"{(len(packs) - i - 1) * (time.time() - t0) / (i + 1 - start) / 60:.0f} min left")
+            hits = seen_rows = 0
     save_adapter(model, folder, cfg, packs=len(packs))
     state_file.unlink(missing_ok=True)
     return True
 
 
-def predict(model, tokens, groups, cfg):
+def predict(model, tokens, groups, cfg, autocast=True):
     """(plain, centred, multi) for every row that is in `groups`; rows in no group stay NaN."""
     import torch
 
@@ -460,7 +470,7 @@ def predict(model, tokens, groups, cfg):
     with torch.no_grad():
         for pack in make_packs(order, tokens.lengths, cfg.pack_tokens):
             rows, batch, spans, group = collate(tokens, pack, cfg.mode == "joint", dev)
-            with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)):
+            with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=autocast and dev.type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)):
                 a, b, m = model(batch, spans, group)
             plain[rows] = torch.log_softmax(a.float(), -1).cpu().numpy()
             centred[rows] = torch.log_softmax(b.float(), -1).cpu().numpy()
@@ -523,6 +533,7 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
         groups = [[v[i] for i in g] for v in rows for g in group_passages(d.text.to_numpy(object)[v], max_size=cfg.max_group)]
         score = balanced_accuracy(y, combine(*predict(model, host, groups, cfg), cfg.centred_weight).argmax(1))
         log(f"after stage 1, on all of train.csv: {score:.4f}")
+        write_result(out, stage1=round(score, 4))
 
     def reset():
         import torch
@@ -564,8 +575,41 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
     if done.all():
         full = combine(logp, cents, multis, cfg.centred_weight)
         np.savez_compressed(out / f"{cfg.name}.npz", ids=ids, logp=full.astype(np.float32), folds=fold)
+        low, high = bootstrap_ci(y, full.argmax(1), prompts)
         log(f"all folds: {balanced_accuracy(y, full.argmax(1)):.4f} -> {out / (cfg.name + '.npz')}")
+        write_result(out, oof=round(balanced_accuracy(y, full.argmax(1)), 4), ci95=[round(low, 4), round(high, 4)],
+                     by_fold=[round(balanced_accuracy(y[fold == f], full[fold == f].argmax(1)), 4) for f in range(folds)])
     return True
+
+
+def write_result(out, **values):
+    """Merge values into OUT/result.json, the one-line summary of a run."""
+    path = Path(out) / "result.json"
+    old = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(json.dumps({**old, **values}) + "\n")
+
+
+def verify(folder, train_csv, device, base=None, quant="nf4", dtype="float16", log=say):
+    """Score fold 0 again the way Kaggle's T4 cards will run it (4 bits, fp16) and compare with the saved scores."""
+    import pandas as pd
+    import torch
+
+    folder = Path(folder)
+    cfg = Config(**json.loads((folder / "fold0" / "meta.json").read_text())["config"])
+    cfg.quant = quant
+    d = pd.read_csv(train_csv)
+    y, z = encode(d.model), np.load(folder / "fold0" / "oof.npz")
+    va = z["rows"]
+    model = new_reader(cfg, device, base, getattr(torch, dtype), train=False)
+    load_adapter(model, folder / "fold0")
+    groups = [[rows[i] for i in g] for rows in virtual_tests(d.prompt_id.to_numpy(str), va, np.random.RandomState(7))
+              for g in group_passages(d.text.to_numpy(object)[rows], max_size=cfg.max_group)]
+    now = combine(*(v[va] for v in predict(model, Tokens(tokenizer_for(cfg, base), d.text, cfg), groups, cfg, autocast=False)), cfg.centred_weight)
+    old = combine(z["plain"], z["centred"], z["multi"], cfg.centred_weight)
+    res = {"saved": round(balanced_accuracy(y[va], old.argmax(1)), 4), f"{quant}_{dtype}": round(balanced_accuracy(y[va], now.argmax(1)), 4),
+           "same_label": round(float((old.argmax(1) == now.argmax(1)).mean()), 4)}
+    log(json.dumps(res))
+    write_result(folder, verify=res)
 
 
 def bench(cfg, device, base=None, steps=12):
@@ -636,7 +680,7 @@ def estimate():
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["estimate", "bench", "run"])
+    p.add_argument("cmd", choices=["estimate", "bench", "run", "verify"])
     p.add_argument("--preset", choices=list(PRESETS), default="5070ti")
     p.add_argument("--train")
     p.add_argument("--pool", help="parquet from solvers.llm_id.pool; without it only stage 2 runs")
@@ -644,6 +688,7 @@ def main(argv=None):
     p.add_argument("--base", help="local folder of the base model (default: download from Hugging Face)")
     p.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--max-seconds", type=float, default=math.inf)
+    p.add_argument("--memory-gb", type=float, default=0, help="hard cap on GPU memory for this process")
     p.add_argument("--only-folds", type=int, nargs="*")
     p.add_argument("--no-final", action="store_true")
     p.add_argument("--set", nargs="*", default=[], metavar="FIELD=VALUE", help="override any Config field")
@@ -657,6 +702,12 @@ def main(argv=None):
         k, v = item.split("=", 1)
         kind = type(getattr(cfg, k))
         setattr(cfg, k, v.lower() in ("1", "true", "yes") if kind is bool else kind(v))
+    if a.memory_gb and a.device == "cuda":
+        import torch
+        torch.cuda.set_per_process_memory_fraction(min(1.0, a.memory_gb * 2**30 / torch.cuda.get_device_properties(0).total_memory))
+    if a.cmd == "verify":
+        verify(a.out, a.train, a.device, a.base)
+        return
     if a.cmd == "bench":
         bench(cfg, a.device, a.base)
         return

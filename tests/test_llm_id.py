@@ -209,7 +209,7 @@ def test_single_mode_does_not_depend_on_the_batch(tiny, data):
 def test_training_learns_resumes_and_reloads(tiny, data, tmp_path):
     from solvers.llm_id import reader
     y, prompts = encode(data.model), data.prompt_id.to_numpy(str)
-    model, cfg = tiny(lr=3e-3, stage2_epochs=6.0)
+    model, cfg = tiny(lr=3e-3, head_lr=3e-2, stage2_epochs=6.0)
     tokens = reader.Tokens(WordTokenizer(), data.text, cfg)
     args = (tokens, prompts, y, cfg, 2, tmp_path / "a")
     assert reader.train_stage(model, *args, deadline=0, log=lambda *_: None) is False        # stops at once, keeps its state
@@ -225,6 +225,84 @@ def test_training_learns_resumes_and_reloads(tiny, data, tmp_path):
     after = reader.combine(*reader.predict(again, tokens, groups, cfg), 0.25)
     assert np.allclose(before, after, atol=1e-3)
     assert json.loads((tmp_path / "a" / "meta.json").read_text())["labels"] == LABELS
+
+
+@pytest.mark.parametrize("family", ["Phi3", "Mistral", "Llama"])
+def test_other_backbones_read_jointly(family, data):
+    """Phi-4 and Mistral-24B: every linear layer gets LoRA and the group mask is respected."""
+    pytest.importorskip("torch")
+    tf = pytest.importorskip("transformers")
+    from solvers.llm_id import reader
+    kw = {"pad_token_id": 0, "bos_token_id": 1, "eos_token_id": 1} if family == "Phi3" else {}
+    conf = getattr(tf, f"{family}Config")(vocab_size=512, hidden_size=32, intermediate_size=64, num_hidden_layers=3, num_attention_heads=4,
+                                          num_key_value_heads=2, attn_implementation="sdpa", **kw)
+    cfg = reader.Config(quant="none", rank=4, alpha=8, depths=2, pack_tokens=400)
+    model = reader.build_reader(reader.trim(getattr(tf, f"{family}Model")(conf), 2), cfg)
+    reader.check_joint(model, reader.Tokens(WordTokenizer(), data.text[:6], cfg))
+
+
+def test_divergence_stops_the_run(tiny, data, tmp_path):
+    from solvers.llm_id import reader
+    model, cfg = tiny(lr=1e-3, head_lr=30.0, stage2_epochs=40.0)
+    cfg.pack_tokens = 150
+    tokens = reader.Tokens(WordTokenizer(), data.text, cfg)
+    with pytest.raises(RuntimeError, match="diverging|not finite"):
+        reader.train_stage(model, tokens, data.prompt_id.to_numpy(str), encode(data.model), cfg, 2, tmp_path / "d", log=lambda *_: None)
+
+
+def test_queue_picks_rates_and_builds_commands(tmp_path):
+    from solvers.llm_id import run_queue as q
+    assert q.best_rates({"lr_1e-4_1e-4": 0.29, "lr_2e-4_1e-4": 0.33, "lr_1e-4_3e-4": None}) == ("2e-4", "1e-4")
+    assert q.best_rates({}) == ("1e-4", "1e-4")
+    f = tmp_path / "m.jsonl"
+    f.write_text('{"repo": "a", "path": "old"}\n{"repo": "a", "path": "new"}\n')
+    assert q.base_path("a", f) == "new"
+    from solvers.llm_id.reader import PRESETS
+    assert all(p in PRESETS and PRESETS[p].base == repo for _, p, repo in q.READERS)
+
+
+def test_queue_runs_resumes_and_survives_a_crash(tmp_path, monkeypatch):
+    import sys
+    import types
+    from pathlib import Path
+    from solvers.llm_id import run_queue as q
+    monkeypatch.setitem(sys.modules, "fcntl", types.SimpleNamespace(flock=lambda *_: None, LOCK_EX=1, LOCK_NB=2))
+    monkeypatch.setattr(q, "HOME", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "llm/out").mkdir(parents=True)
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "llm/models.jsonl").write_text("\n".join(json.dumps({"repo": r[2], "path": "/w/" + r[0]}) for r in q.READERS))
+    calls, crash = [], {"phi4"}
+
+    def fake(name, args, **kw):
+        calls.append(name)
+        out = Path(args[args.index("--out") + 1])
+        out.mkdir(exist_ok=True)
+        if name in crash:
+            return 1
+        if name.startswith("lr_"):
+            (out / "result.json").write_text(json.dumps({"stage1": 0.4 if name == "lr_2e-4_1e-4" else 0.3}))
+        elif name == "base" or name.startswith("blend"):
+            (out / "oof.npz").write_bytes(b"x")
+            (out / "report.json").write_text(json.dumps({"blend": 0.5}))
+        elif name.startswith("verify"):
+            (out / "result.json").write_text(json.dumps({"oof": 0.6, "verify": {"saved": 0.6}}))
+        else:
+            assert "lr=2e-4" in args
+            (out / "final").mkdir()
+            (out / "final/meta.json").write_text("{}")
+            (out / f"{name}_joint.npz").write_bytes(b"x")
+            (out / "result.json").write_text(json.dumps({"oof": 0.6}))
+        return 0
+
+    monkeypatch.setattr(q, "guarded", fake)
+    q.main()
+    assert calls.count("qwen8b") == 1 and "verify_mistral24b" in calls and "verify_phi4" not in calls and "blend_3" in calls
+    assert json.loads((tmp_path / "runs/llm-result-phi4.txt").read_text())["exit"] == 1
+    calls.clear()
+    crash.clear()
+    q.main()                                                        # only the crashed reader runs again; blends are cheap
+    assert "phi4" in calls and "base" not in calls and not {"qwen8b", "qwen14b", "mistral24b"} & set(calls) and "blend_4" in calls
 
 
 def test_estimates_fit_their_machines():

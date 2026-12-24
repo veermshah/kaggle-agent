@@ -14,6 +14,7 @@ prompts, no prompt ids. Metric: balanced accuracy. Offline notebook, 9 hours. En
 | `grouping.py` | guesses which passages answer the same prompt |
 | `reader.py` | fine-tunes an open-weights model: public pool first, then the competition folds |
 | `baseline.py`, `infer.py` | cross-validation report; offline submission |
+| `run_queue.py` | runs every reader on the DGX Spark, unattended and resumable |
 
 ## Commands
 
@@ -24,6 +25,8 @@ python -m solvers.llm_id.reader bench --preset spark-qwen14b                    
 python -m solvers.llm_id.reader run --preset spark-qwen14b --train train.csv --pool pool.parquet --out RUN
 python -m solvers.llm_id.baseline cv --train train.csv --out DIR --reuse --extra RUN/qwen14b_joint.npz
 ```
+
+DGX Spark, everything in one go (about 30 hours by estimate): `python llm/code/solvers/llm_id/run_queue.py`, see its docstring.
 
 On an RTX 5070 Ti (16 GB) use `--preset 5070ti` (Qwen3-14B in 4 bits; needs `bitsandbytes`) or `5070ti-8b`. A run stopped by
 `--max-seconds` or SIGTERM exits with code 3 and continues with the same command.
@@ -36,6 +39,10 @@ On an RTX 5070 Ti (16 GB) use `--preset 5070ti` (Qwen3-14B in 4 bits; needs `bit
 | Stylometric blend, train.csv only | 0.391 (95% interval over prompts 0.374 to 0.408; fully nested 0.390) |
 | N-gram SVM with 1,000 pool passages per model | 0.435 |
 | Blend with that member | **0.466** |
+
+Readers so far: no out-of-fold result yet. Short pool-only runs of Qwen3-8B (480 packs, 13 minutes), scored on train.csv, which the pool
+never contains: 0.291 with learning rates 1e-4 (LoRA) and 1e-4 (heads), 0.192 with 2e-5 and 1e-4. A full run with 1e-3 for the
+heads became unstable after warmup and was stopped.
 
 Blend weights are fitted on the other folds. Hyperparameters were picked on the same folds, so expect slightly less on new data.
 
@@ -74,8 +81,8 @@ rows from after the host's ruling, no Gemini 3.7 rows that 3.8 may have answered
 
 **Cost of generating more** (nothing was generated). Costs logged in the public kirderf dataset average $0.142 for one answer
 from each of 12 of the models. The other six have no logged cost; at an assumed $0.015 each a full set of 18 is about $0.23, so 1,000 prompts
-(18,000 passages) cost about $230 and 5,000 about $1,200. Only Qwen, GLM, Gemini 3.7 and Fable rows at 2,000 each: roughly $150.
-These need the owner's approval.
+(18,000 passages) cost about $230 and 5,000 about $1,200. Only Qwen, GLM, Gemini 3.7 and Fable rows at 2,000 each: roughly $150
+at that assumed price. These need the owner's approval.
 
 ## Offline notebook (9 hours, two T4)
 
@@ -88,8 +95,10 @@ blend for the members that finished.
 | 8B reader / 14B reader / 24B reader, NF4, first two thirds of the layers | 13 / 24 / 39 min, plus 5 to 15 min each to load |
 | all four queued readers | about 2.5 h, leaving room for a 27B reader and GLM likelihood features |
 
+`reader verify` repeats fold 0 with 4 bits and fp16 and compares it with the saved scores; the queue does this for every reader.
+
 Attach as private datasets: this package, wheels for `bitsandbytes`, adapters, OOF files, the pool; base weights from Kaggle Models. T4 has no bf16, so the
-notebook uses fp16; compare its scores with the bf16 OOF on a few hundred training passages before trusting it.
+notebook uses fp16.
 
 ## Models
 
@@ -98,7 +107,7 @@ notebook uses fp16; compare its scores with the bf16 OOF on a few hundred traini
 | Qwen/Qwen3-8B-Base | 49e3418f | 16.4 GB | Apache-2.0 | 24 of 36 |
 | Qwen/Qwen3-14B-Base | 0b0bd373 | 29.6 GB | Apache-2.0 | 27 of 40 |
 | microsoft/phi-4 | 2db69c1c | 29.3 GB | MIT | 27 of 40 |
-| mistralai/Mistral-Small-24B-Base-2501 | see `models.jsonl` | 47 GB | Apache-2.0 | 28 of 40 |
+| mistralai/Mistral-Small-24B-Base-2501 | b0a2e4ed | 47 GB | Apache-2.0 | 28 of 40 |
 
 Later candidates: Qwen/Qwen3.8-27B (Apache-2.0; recurrent layers, so one passage at a time) and google/gemma-4-31B (Apache-2.0).
 transformers 5 loads third-party layer kernels from the Hub by default; `reader.py` turns that off.
