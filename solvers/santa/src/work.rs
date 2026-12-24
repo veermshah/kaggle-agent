@@ -32,6 +32,7 @@ struct Plan {
     params: Params,
     /// Share of a fresh run spent on growing the set target by target, and the spares meanwhile.
     grow: f64,
+    choosy: f64,
     grow_spares: f64,
 }
 
@@ -44,7 +45,8 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
         rounds: args.num("rounds", 1e9)? as usize,
         kind: args.get("kind").unwrap_or("mix").into(),
         hot: args.get("hot").map(|_| args.num("hot", 1.0)).transpose()?,
-        grow: args.num("grow", 0.5)?,
+        grow: args.num("grow", 0.0)?,
+        choosy: args.num("choosy", 0.5)?,
         grow_spares: args.num("grow-spares", 0.3)?,
         params: {
             let d = Params::default();
@@ -129,6 +131,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
         Running { kind: kind.into(), seed: rng.next() >> 16, start, seconds, done, values }
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
+    a.choosy = plan.choosy;
     let hot = plan.hot.unwrap_or(if run.kind == "reheat" { 0.3 } else { 1.0 });
     let q = Params { seconds: run.seconds, hot, ..plan.params.clone() };
     let mut offered = usize::MAX;

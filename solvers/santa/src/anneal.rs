@@ -59,12 +59,14 @@ pub struct Anneal<'a> {
     inside: Vec<bool>,
     kv: Vec<Dv>,
     pub stats: Stats,
+    /// How often a drop chooses the worse connected of two spares.
+    pub choosy: f64,
 }
 
 impl<'a> Anneal<'a> {
     pub fn new(p: &'a Puzzle, values: &[u64], seed: u64) -> Self {
         let s = State::new(p, values);
-        Anneal { s, rng: Rng::new(seed), best: None, unplaced: vec![], near: Near::default(), cone: vec![], inside: vec![], kv: vec![], stats: Stats::default() }
+        Anneal { s, rng: Rng::new(seed), best: None, unplaced: vec![], near: Near::default(), cone: vec![], inside: vec![], kv: vec![], stats: Stats::default(), choosy: 0.5 }
     }
     pub fn best_len(&self) -> usize {
         self.best.as_ref().map_or(usize::MAX, |b| b.0.len())
@@ -112,7 +114,13 @@ impl<'a> Anneal<'a> {
     fn event(&mut self, spares: f64) {
         let n = self.s.spares();
         if self.rng.unit() * (spares + n as f64) >= spares {
-            let x = self.s.pick_spare(n, &mut self.rng);
+            let mut x = self.s.pick_spare(n, &mut self.rng);
+            if n > 1 && self.rng.unit() < self.choosy {
+                let y = self.s.pick_spare(n, &mut self.rng);
+                if self.s.inc[y as usize].len() < self.s.inc[x as usize].len() {
+                    x = y;
+                }
+            }
             self.s.remove(x);
             self.stats.drops += 1;
             return;
