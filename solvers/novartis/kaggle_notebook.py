@@ -550,6 +550,8 @@ MEMBERS = {
     "forest_wide": (lambda: MartingaleForest(n=1000, leaf=20), "wide"),
     "clinical": (ClinicalScore, "wide"),
 }
+# Chosen on registry folds: near-equal votes, twice for the best single model. Finer tuning moved C by less than its
+# noise. The trial has no labels, so it gets the same blend plus one vote for the score that needs no training.
 WEIGHTS = {
     2: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1},
     1: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1, "clinical": 1},
