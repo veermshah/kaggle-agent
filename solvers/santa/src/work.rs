@@ -5,13 +5,16 @@ use crate::construct::{construct, plain};
 use crate::puzzle::Puzzle;
 use crate::rng::Rng;
 use crate::schedule::schedule;
-use crate::state::State;
-use crate::store::{Running, Store};
+use crate::state::{State, SLOTS};
+use crate::store::{programs, Running, Store};
 use crate::verify::replay;
 use crate::Args;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Leaves room for spares in a set's `SLOTS`.
+const MOST_VALUES: usize = SLOTS - 60;
 
 struct Queue {
     /// Finished runs per puzzle, and the puzzles being worked on.
@@ -30,6 +33,8 @@ struct Plan {
     kind: String,
     hot: Option<f64>,
     params: Params,
+    /// Value sets of other programs, by puzzle, to cross the best one with.
+    others: HashMap<String, Vec<Vec<u64>>>,
     /// Share of a fresh run spent on growing the set target by target, and the spares meanwhile.
     grow: f64,
     choosy: f64,
@@ -45,6 +50,10 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
         rounds: args.num("rounds", 1e9)? as usize,
         kind: args.get("kind").unwrap_or("mix").into(),
         hot: args.get("hot").map(|_| args.num("hot", 1.0)).transpose()?,
+        others: match args.get("others") {
+            Some(list) => other_sets(puzzles, list)?,
+            None => HashMap::new(),
+        },
         grow: args.num("grow", 0.0)?,
         choosy: args.num("choosy", 0.5)?,
         grow_spares: args.num("grow-spares", 0.3)?,
@@ -111,10 +120,12 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     let run = store.running(&p.id).unwrap_or_else(|| {
         let kind = match (plan.kind.as_str(), &best) {
             (_, None) => "fresh",
-            ("mix", _) => ["fresh", "reheat"][round % 2],
+            ("mix", _) if plan.others.is_empty() => ["fresh", "reheat"][round % 2],
+            ("mix", _) => ["cross", "fresh", "cross", "reheat"][round % 4],
             (k, _) => k,
         };
         let mut values = match &best {
+            Some(b) if kind == "cross" => crossed(replay(p, b).unwrap(), plan.others.get(&p.id), rng),
             Some(b) if kind == "reheat" => replay(p, b).unwrap(),
             _ => construct(p, 0.0, 0.0, rng),
         };
@@ -132,7 +143,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
     a.choosy = plan.choosy;
-    let hot = plan.hot.unwrap_or(if run.kind == "reheat" { 0.3 } else { 1.0 });
+    let hot = plan.hot.unwrap_or(if run.kind == "fresh" { 1.0 } else { 0.3 });
     let q = Params { seconds: run.seconds, hot, ..plan.params.clone() };
     let mut offered = usize::MAX;
     let finished = a.cool(&q, run.done, &mut |a, done| {
@@ -169,6 +180,33 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
         eprintln!("{e}");
     }
     true
+}
+
+/// The union of the best set and another one. Cooling prunes it to a mixture of the two, and unlike an exact
+/// crossover it can bridge what does not fit together.
+fn crossed(mut best: Vec<u64>, others: Option<&Vec<Vec<u64>>>, rng: &mut Rng) -> Vec<u64> {
+    let own: HashSet<u64> = best.iter().copied().collect();
+    let new = |o: &Vec<u64>| o.iter().filter(|v| !own.contains(v)).copied().collect::<Vec<u64>>();
+    // Sets that differ in less than a tenth lead back to the same place.
+    let far: Vec<Vec<u64>> = others.into_iter().flatten().map(new).filter(|n| n.len() * 10 > own.len()).collect();
+    if !far.is_empty() {
+        best.extend(&far[rng.below(far.len())]);
+        best.truncate(MOST_VALUES);
+    }
+    best
+}
+
+/// Valid programs from a comma-separated list of CSV files and state directories, as value sets.
+fn other_sets(puzzles: &[Puzzle], list: &str) -> Result<HashMap<String, Vec<Vec<u64>>>, String> {
+    let mut sets: HashMap<String, Vec<Vec<u64>>> = HashMap::new();
+    for from in list.split(',') {
+        for (p, prog) in programs(puzzles, from.as_ref()).map_err(|e| format!("{from}: {e}"))? {
+            if let Ok(v) = replay(p, &prog) {
+                sets.entry(p.id.clone()).or_default().push(v);
+            }
+        }
+    }
+    Ok(sets)
 }
 
 pub fn stats(puzzles: &[Puzzle], store: &Store, other: &HashMap<String, usize>) {
@@ -217,5 +255,21 @@ pub fn place(puzzles: &[Puzzle], store: &Store, iters: usize) {
     }
     for (k, e) in by {
         println!("{k:16} {:4} sets, {:4} placed, {:.1} ms each", e[0], e[1], e[2] / e[0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crossing_adds_only_distant_sets() {
+        let mut rng = Rng::new(1);
+        let best: Vec<u64> = (1..=100).collect();
+        let near: Vec<u64> = (5..=104).collect();
+        let far: Vec<u64> = (60..=160).collect();
+        assert_eq!(crossed(best.clone(), Some(&vec![near.clone()]), &mut rng), best);
+        assert_eq!(crossed(best.clone(), None, &mut rng), best);
+        assert_eq!(crossed(best, Some(&vec![near, far]), &mut rng), (1..=160).collect::<Vec<u64>>());
     }
 }
