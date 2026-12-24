@@ -50,23 +50,41 @@ pub fn near_pairs(sq: &[Sq], r: f64) -> Vec<(usize, usize)> {
     let y0 = sq.iter().map(|s| s.y).fold(f64::MAX, f64::min);
     let x1 = sq.iter().map(|s| s.x).fold(f64::MIN, f64::max);
     let nx = ((x1 - x0) / r) as usize + 1;
-    let mut cells: std::collections::HashMap<usize, Vec<usize>> = Default::default();
-    let key = |s: &Sq| (((s.x - x0) / r) as usize, ((s.y - y0) / r) as usize);
-    for (i, s) in sq.iter().enumerate() {
-        let (cx, cy) = key(s);
-        for ny in cy.saturating_sub(1)..=cy + 1 {
-            for mx in cx.saturating_sub(1)..=(cx + 1).min(nx) {
-                if let Some(v) = cells.get(&(ny * (nx + 1) + mx)) {
-                    for &j in v {
-                        let (dx, dy) = (s.x - sq[j].x, s.y - sq[j].y);
-                        if dx * dx + dy * dy < r * r {
-                            out.push((j, i));
-                        }
-                    }
+    let y1 = sq.iter().map(|s| s.y).fold(f64::MIN, f64::max);
+    let ny = ((y1 - y0) / r) as usize + 1;
+    if nx * ny > 16 * sq.len() + 64 {
+        // Far-flung input (only possible in files): no grid, just compare all.
+        for i in 0..sq.len() {
+            for j in 0..i {
+                let (dx, dy) = (sq[i].x - sq[j].x, sq[i].y - sq[j].y);
+                if dx * dx + dy * dy < r * r {
+                    out.push((j, i));
                 }
             }
         }
-        cells.entry(cy * (nx + 1) + cx).or_default().push(i);
+        return out;
+    }
+    // Linked lists per cell: `head` of the cell, `next` of each square.
+    const END: u32 = u32::MAX;
+    let mut head = vec![END; nx * ny];
+    let mut next = vec![END; sq.len()];
+    for (i, s) in sq.iter().enumerate() {
+        let (cx, cy) = (((s.x - x0) / r) as usize, ((s.y - y0) / r) as usize);
+        for gy in cy.saturating_sub(1)..=(cy + 1).min(ny - 1) {
+            for gx in cx.saturating_sub(1)..=(cx + 1).min(nx - 1) {
+                let mut j = head[gy * nx + gx];
+                while j != END {
+                    let q = &sq[j as usize];
+                    let (dx, dy) = (s.x - q.x, s.y - q.y);
+                    if dx * dx + dy * dy < r * r {
+                        out.push((j as usize, i));
+                    }
+                    j = next[j as usize];
+                }
+            }
+        }
+        next[i] = head[cy * nx + cx];
+        head[cy * nx + cx] = i as u32;
     }
     out
 }
@@ -192,5 +210,29 @@ impl Rng {
     pub fn gauss(&mut self) -> f64 {
         let u = self.f().max(1e-300);
         (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * self.f()).cos()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_pairs_finds_every_pair() {
+        let mut rng = Rng(9);
+        for spread in [3.0, 12.0, 900.0] {
+            let sq: Vec<Sq> = (0..80).map(|_| Sq { x: spread * rng.f() - 1.0, y: spread * rng.f(), a: 0.0 }).collect();
+            let mut got = near_pairs(&sq, 1.4142);
+            got.sort();
+            let mut want = vec![];
+            for i in 0..80 {
+                for j in i + 1..80 {
+                    if (sq[i].x - sq[j].x).powi(2) + (sq[i].y - sq[j].y).powi(2) < 1.4142 * 1.4142 {
+                        want.push((i, j));
+                    }
+                }
+            }
+            assert_eq!(got, want);
+        }
     }
 }

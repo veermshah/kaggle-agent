@@ -401,7 +401,7 @@ fn kick(fl: &mut Field, each: &[f64], rng: &mut Rng) -> Vec<(f64, f64)> {
 
 /// Search from `p` (already in the box of the wanted fraction) until the overlap is gone or time is up.
 /// Returns the final layout and energy, the energy after the first relaxation and the number of tries.
-fn hunt(p: &Pack, role: &[u8], end: Instant, allow: f64, rng: &mut Rng) -> (Pack, f64, f64, (usize, usize)) {
+fn hunt(p: &Pack, role: &[u8], end: Instant, (allow, wide): (f64, f64), rng: &mut Rng) -> (Pack, f64, f64, (usize, usize)) {
     let mut fl = Field::new(p, role);
     let mut cur = fl.relax(400, f64::MAX);
     let first = cur;
@@ -427,6 +427,21 @@ fn hunt(p: &Pack, role: &[u8], end: Instant, allow: f64, rng: &mut Rng) -> (Pack
             fl.list();
             idle += 1;
             continue;
+        }
+        // Then a wider circle, and only then everything.
+        if wide > 0.0 {
+            fl.sq.clone_from(&sub.sq);
+            fl.list();
+            let mut mid = fl.part(&spots, wide);
+            let before: f64 = (0..at.len()).filter(|&i| mid.slot[i] != usize::MAX).map(|i| each[i]).sum();
+            let after = mid.relax(100, f64::MAX);
+            if after > before + 0.3 * allow * cur {
+                fl.sq.clone_from(&at);
+                fl.list();
+                idle += 1;
+                continue;
+            }
+            sub = mid;
         }
         fulls += 1;
         fl.sq.clone_from(&sub.sq);
@@ -631,6 +646,7 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
     let (lo, hi) = a.range();
     let slice = Duration::from_secs_f64(a.get("round", 60.0));
     let allow = a.get("allow", 3.0);
+    let wide = a.get("wide", 0.0);
     let set = Setup { stretch: a.get("stretch", 0.6), from_next: a.get("next", 0.3), reach: a.get("reach", 0.02), starts: a.get("starts", 200) };
     let verbose = a.get("verbose", 0) == 1;
     let lib = Library::load(&a.text("library").map_or_else(|| Bank { dir: b.dir.clone() }, Bank::open));
@@ -639,7 +655,12 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
     let start = Instant::now();
     let now = fractions(b);
     let every = a.get("every", 1);
-    let ns: Vec<usize> = (lo..=hi).filter(|&n| now[n] < 0.99999 && base(n) * base(n) != n && base(n) >= 5).step_by(every).collect();
+    let only: Option<Vec<usize>> = a.text("list").map(|f| std::fs::read_to_string(f).expect("--list FILE").split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect());
+    let mut ns: Vec<usize> = (lo..=hi).filter(|&n| now[n] < 0.99999 && base(n) * base(n) != n && base(n) >= 5).step_by(every).collect();
+    if let Some(l) = &only {
+        // In the order of the list, so that the most promising sizes go first.
+        ns = l.iter().copied().filter(|n| ns.contains(n)).collect();
+    }
     let busy: Vec<Mutex<()>> = (0..=1000).map(|_| Mutex::new(())).collect();
     let first_pass = a.get("pass", 1) == 1;
     // For each puzzle: distance of its best unfinished layout from the record, and rounds spent.
@@ -679,7 +700,7 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
             p = squeeze(&q, &mut r, f);
             (role, from, had) = (r, e.from, e.score);
         }
-        let (q, e, first, tries) = hunt(&p, &role, (Instant::now() + slice).min(crew.end), allow, rng);
+        let (q, e, first, tries) = hunt(&p, &role, (Instant::now() + slice).min(crew.end), (allow, wide), rng);
         let mut score = needs(f, e);
         let (mut q, mut note, mut dl) = (q, String::new(), 0.0);
         if score < cur + 4e-4 {
@@ -763,7 +784,7 @@ mod tests {
         let mut rng = Rng(3);
         let sq = (0..5).map(|_| Sq { x: 0.7 + 1.3 * rng.f(), y: 0.7 + 1.3 * rng.f(), a: 0.4 * rng.f() }).collect();
         let p = Pack { w: 2.0, h: 2.0, f: 0.72, keep: (false, false), sq };
-        let (_, e, _, _) = hunt(&p, &[FREE; 5], Instant::now() + Duration::from_secs(20), 1.0, &mut rng);
+        let (_, e, _, _) = hunt(&p, &[FREE; 5], Instant::now() + Duration::from_secs(20), (1.0, 0.0), &mut rng);
         assert!(e < 1e-12, "{e}");
     }
 }
