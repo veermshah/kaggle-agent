@@ -1,0 +1,15 @@
+[package]
+name = "santa"
+version = "0.1.0"
+edition = "2021"
+description = "Optimizer and exact verifier for Kaggle's Santa 2026 (The Elf Calculator)"
+
+# Standard library only, so it builds offline on Windows and on Linux ARM.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
