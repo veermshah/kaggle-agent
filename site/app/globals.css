@@ -1353,6 +1353,8 @@ tbody tr:nth-child(odd) {
 
 .filters label {
   display: grid;
+  /* Lets a long competition title shrink instead of widening the page on phones. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
   max-width: 100%;
   color: var(--quiet);
