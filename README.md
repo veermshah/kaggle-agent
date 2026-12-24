@@ -491,6 +491,10 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   `logit` or `rank`; `allow_negative` for small negative hill-climbing weights in logit space. `stack` is a logistic
   (or ridge) model on members' logits, shrunk towards their average, with the strength chosen inside the nested CV.
   CLI: `ensemble --method hill_climb --space logit --allow-negative --top-k 40`.
+- Outside predictions: `outside register --name NAME --members FILE.json` stores other people's published OOF and test
+  predictions (binary targets) after checking length, scale, the stated score and near-copies, with source and licence.
+  `ensemble --method stack --outside NAME` adds them to a stack. This is external data, so the rules decision must allow
+  it. The checks cannot see whether a member was trained on the rows it predicts, so read how a set was made first.
 
 ## Limitations and next steps
 

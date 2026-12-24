@@ -88,6 +88,18 @@ def cmd_original(args):
                              mapping=mapping)
 
 
+@command("outside")
+def cmd_outside(args):
+    """Other people's published predictions as members of a stack (experiments/outside.py). Counts as external data."""
+    from experiments import outside
+    ws = _ws(args)
+    if args.action == "list":
+        return outside.list_sets(ws)
+    if not args.name or not args.members:
+        raise UserError("outside register needs --name and --members FILE.json")
+    return outside.register(ws, args.name, Path(args.members), max_corr=args.max_corr)
+
+
 @command("status")
 def cmd_status(args):
     from core.resources import gpu_info
@@ -348,7 +360,7 @@ def cmd_ensemble(args):
     if args.members:
         spec["members"] = args.members
     spec.update({k: v for k, v in (("space", args.space), ("max_corr", args.max_corr),
-                                   ("allow_negative", args.allow_negative)) if v})
+                                   ("allow_negative", args.allow_negative), ("outside", args.outside)) if v})
     out = {"queued": queue_experiment(ws, tracker, spec, "Blending top models beats the best single model",
                                       arm="ensemble:manual", proposed_by="user", priority=5, force=args.force)}
     if args.run:
@@ -757,6 +769,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--space", choices=["prob", "logit", "rank"], help="what hill_climb / mean average (default prob)")
     sp.add_argument("--allow-negative", action="store_true", help="hill_climb: allow small negative weights")
     sp.add_argument("--max-corr", type=float, help="automatic members: skip OOF correlations above this (0.9999)")
+    sp.add_argument("--outside", metavar="NAME", help="stack: add this registered set of outside predictions")
     sp.add_argument("--top-k", type=int, default=8)
     sp.add_argument("--calibrate", action="store_true")
     sp.add_argument("--force", action="store_true")
@@ -783,6 +796,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true")
     sp.add_argument("--user-confirmed", action="store_true",
                     help="cloud sessions only: the human approved this submission in the chat")
+
+    sp = add("outside", "published predictions of other people's models, as extra members of a stack")
+    sp.add_argument("action", choices=["register", "list"])
+    sp.add_argument("--name", help="lowercase name of the set; ensembles refer to it")
+    sp.add_argument("--members", help="JSON list of {name, oof, test, source, licence, score}; .npy paths next to it")
+    sp.add_argument("--max-corr", type=float, default=0.9995, help="drop members that correlate above this")
 
     sp = add("solver", "register a solver's submission file with its exact score")
     sp.add_argument("action", choices=["register"])
@@ -861,7 +880,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("submit", "approve"), ("rules", "set"),
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
-                   ("research", None), ("sandbox-exec", None), ("original", "add"), ("publish", None),
+                   ("research", None), ("sandbox-exec", None), ("original", "add"), ("outside", "register"),
+                   ("publish", None),
                    ("notebook", None)}
 
 

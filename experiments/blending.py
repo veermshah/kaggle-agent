@@ -20,6 +20,7 @@ EXACT_AUC_ROWS = 20_000       # below this, exact AUC is just as fast as the bin
 SLOW_METRIC_ROWS = 100_000    # search subsample for metrics without a fast implementation
 # Ridge strengths for the stacker, per row, so the same grid suits 800 rows and 800k rows.
 L2_GRID = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
+BLOCK_ROWS = 50_000           # Newton steps sum over blocks: a second weighted copy of X would double the memory
 L2_GRID_REGRESSION = L2_GRID + (1.0, 10.0)     # with few rows, only a near-average survives outliers
 
 
@@ -184,7 +185,10 @@ def fit_linear(task: str, X: np.ndarray, y: np.ndarray, l2: float, start: np.nda
     for _ in range(max_iter):
         p = expit(A @ coef)
         grad = A.T @ (p - y) + reg * (coef - prior)
-        hess = (A * (p * (1 - p))[:, None]).T @ A + np.diag(reg + 1e-9 * n)
+        hess, curve = np.diag(reg + 1e-9 * n), p * (1 - p)
+        for i in range(0, n, BLOCK_ROWS):
+            block = A[i:i + BLOCK_ROWS]
+            hess += (block * curve[i:i + BLOCK_ROWS, None]).T @ block
         step = np.linalg.solve(hess, grad)
         t, new = 1.0, loss(coef - step)
         while new > value and t > 1e-4:               # damping: plain Newton can overshoot on separable data

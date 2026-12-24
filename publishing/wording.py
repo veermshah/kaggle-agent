@@ -95,9 +95,16 @@ def fmt_score(value: float) -> str:
 
 
 def describe(kind: str, key: str, status: str, *, n_features: int = 0, bagged: bool = False,
-             folds: int | None = None) -> str:
+             folds: int | None = None, outside: bool = False) -> str:
     """One sentence about an experiment."""
     name = in_sentence(key)
+    if kind == "ensemble" and outside:
+        return {
+            "queued": "Next up: blending our models with public ones that other Kagglers shared.",
+            "running": "Blending our models with public ones that other Kagglers shared.",
+            "succeeded": "Blended our models with public ones that other Kagglers shared.",
+            "timeout": "Stopped blending our models with public ones because it was taking too long.",
+        }.get(status, "Tried to blend our models with public ones, but the run did not finish.")
     if kind == "ensemble":
         return {
             "queued": "Next up: blending several models into one.",

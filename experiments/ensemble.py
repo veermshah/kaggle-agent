@@ -205,6 +205,16 @@ def run_ensemble(ctx: CVContext, spec: dict[str, Any], members: list[dict]) -> t
     tests = [to_space(task, space, p["test"]) for p in loaded]
     holds = [to_space(task, space, p["holdout"]) for p in loaded] if have_hold else None
 
+    ids = [str(m["id"]) for m in members]
+    if spec.get("outside"):
+        from experiments import outside
+        others = outside.load(ctx.ws, spec["outside"])
+        ids += [f"outside:{name}" for name in others.names]
+        Z += list(np.array(others.oof).T)                        # float32: hundreds of members must fit in memory
+        tests += list(np.array(others.test).T)
+        if holds is not None:                                    # out-of-fold there too, unlike our own members
+            holds += list(np.array(others.oof[ctx.holdout_idx]).T)
+
     groups = nested_groups(ctx.folds, mask)
     cls = WeightedBlend if method != "stack" else MulticlassStack if task == "multiclass" else LinearStack
     blender = cls(ctx, spec, Z, groups)
@@ -228,11 +238,11 @@ def run_ensemble(ctx: CVContext, spec: dict[str, Any], members: list[dict]) -> t
         ens_oof, test_pred = np.clip(ens_oof, 0, None), np.clip(test_pred, 0, None)
         hold_pred = np.clip(hold_pred, 0, None) if have_hold else None
 
-    shares = {str(m["id"]): round(w, 4) for m, w in zip(members, blender.describe(weights))}
+    shares = {i: round(w, 4) for i, w in zip(ids, blender.describe(weights))}
     params = {"weights": shares, "method": method, "calibrate": bool(spec.get("calibrate")), "space": space}
     if method == "stack":
         params["regularization"] = {"nested": blender.chosen[:-1], "final": blender.chosen[-1]}
-    result = _score(ctx, ens_oof, test_pred, hold_pred, len(members), params)
+    result = _score(ctx, ens_oof, test_pred, hold_pred, len(ids), params)
     return result, {"weights": shares, "method": method, "space": space,
                     "member_cv": {str(m["id"]): m["cv_score"] for m in members}}
 

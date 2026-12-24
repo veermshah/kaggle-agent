@@ -18,9 +18,10 @@ from models.tabular import FAMILIES, get_family
 
 KINDS = ("train", "tune", "ensemble")
 ENSEMBLE_METHODS = ("hill_climb", "mean", "rank_mean", "stack")
-ENSEMBLE_OPTIONS = ("space", "max_corr", "allow_negative", "auto_members")
+ENSEMBLE_OPTIONS = ("space", "max_corr", "allow_negative", "auto_members", "outside")
 FINGERPRINT_EXCLUDE = {"device", "max_seconds", "n_trials", "timeout", "requires"}
 PARAM_TYPES = (int, float, str, bool, type(None))
+OUTSIDE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PARAM_NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
 
 
@@ -57,6 +58,14 @@ def _check_ensemble_options(spec: dict[str, Any]) -> None:
         spec.pop("max_corr", None)
     if spec.get("allow_negative") and spec["method"] != "hill_climb":
         raise SpecError("allow_negative only applies to method hill_climb")
+    if spec.get("outside"):
+        if spec["method"] != "stack":
+            raise SpecError("outside predictions only work with method stack")
+        if not isinstance(spec["outside"], str) or not OUTSIDE_NAME.match(spec["outside"]):
+            raise SpecError("outside must be the name of a registered set")
+        spec["requires"] = sorted(set(spec["requires"]) | {"external_data"})
+    else:
+        spec.pop("outside", None)
     for flag in ("allow_negative", "auto_members"):
         if spec.get(flag):
             spec[flag] = True

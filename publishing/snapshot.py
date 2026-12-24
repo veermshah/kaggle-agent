@@ -293,7 +293,7 @@ def _plain(comp: dict[str, Any], e: dict[str, Any]) -> str:
     spec = e["spec"] or {}
     return describe(e["kind"], model_key(e["model_family"], e["kind"]), e["status"],
                     n_features=len(spec.get("features") or []), bagged=int(spec.get("n_seeds") or 1) > 1,
-                    folds=comp["folds"])
+                    folds=comp["folds"], outside=bool(spec.get("outside")))
 
 
 def _running(comp: dict[str, Any], e: dict[str, Any], now: datetime) -> dict[str, Any]:
