@@ -37,11 +37,11 @@ export default async function Page({ searchParams }: PageProps<"/">) {
           initialCompetition={typeof competition === "string" ? competition : null}
           intro={
             <>
-              <h1>An AI agent is entering Kaggle competitions on its own</h1>
+              <h1>An AI agent is racing thousands of teams on Kaggle</h1>
               <p className="lead">
-                Kaggle hosts machine-learning contests: every team gets the same data and tries to make the best
-                predictions. This agent picks an idea, trains a model, grades it and tries again, all on one graphics card
-                in <a href={PORTFOLIO_URL}>Veer Shah</a>’s computer.
+                Every dot on this track is a team in a machine-learning contest, and whoever predicts best is in front.
+                The agent invents, trains and tests its own models, day and night, on one graphics card in{" "}
+                <a href={PORTFOLIO_URL}>Veer Shah</a>’s computer.
               </p>
             </>
           }

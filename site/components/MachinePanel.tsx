@@ -28,6 +28,7 @@ export function MachinePanel({ machine, generatedAt }: { machine: Machine; gener
     <section className="machine" aria-labelledby="machine">
       <div className="machine-load">
         <h2 id="machine">{gpu ? gpu.name.replace(/^NVIDIA GeForce /, "") : "The computer"}</h2>
+        <p>{gpu ? "The graphics card doing the running" : "The machine doing the running"}</p>
         {main === null ? (
           <p className="quiet">No load reading in the last update.</p>
         ) : (

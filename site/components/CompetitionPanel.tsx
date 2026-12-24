@@ -46,7 +46,7 @@ export function Competitions({
 
   return (
     <section id="competitions" aria-labelledby="competitions-title">
-      <h2 id="competitions-title">How it’s doing</h2>
+      <h2 id="competitions-title">Its races</h2>
       {!current ? (
         <p className="empty">The agent hasn’t entered a competition yet.</p>
       ) : (

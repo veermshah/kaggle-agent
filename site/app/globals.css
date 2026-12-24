@@ -1,42 +1,54 @@
 /*
- * Look: a machine-graded exam. Cross-validation is a practice exam, so the agent's work is drawn on an optical
- * answer sheet: form-green print, graphite fills, a highlighter for new bests. In dark mode the sheet becomes a
- * chalkboard. The answer sheet is the one loud element; everything else stays quiet.
+ * Look: a race at an athletics track, seen from above. Every team on the leaderboard is a dot on the track and the
+ * agent is the yellow one. The track is the one loud element. Its six lane colours come back wherever something is
+ * running, yellow always means the agent or a new best, and the rest stays quiet.
  */
 
 :root {
   color-scheme: light dark;
+  /* Outside lane first. RaceTrack.tsx draws with the same six. */
+  --lane-1: #ee6a2c;
+  --lane-2: #f5a11d;
+  --lane-3: #6db33f;
+  --lane-4: #1fa07a;
+  --lane-5: #2c8bd4;
+  --lane-6: #1c4e9e;
+  --sky: #8fd0f3;
+  --navy: #0e2a47;
   --paper: #ffffff;
-  --tint: #f0f7f2;
-  --band: #e0efe5;
-  --line: #b9d4c4;
-  --ink: #0b6b4a;
-  --text: #1d2428;
-  --quiet: #53615a;
-  --fill: #2a3135;
+  --tint: #eff7fc;
+  --band: #d9ecf8;
+  --line: #a9cbe0;
+  --ink: #1c4e9e;
+  --text: #0e2a47;
+  --quiet: #4a6076;
+  --fill: #0e2a47;
   --on-fill: #ffffff;
-  --mark: #ffdc52;
-  --on-mark: #1d2428;
-  --bad: #a4301d;
-  --neutral-line: #7f8d86;
-  --shadow: 0 6px 24px rgb(13 48 35 / 0.16);
+  --mark: #ffd21f;
+  --on-mark: #0e2a47;
+  --bad: #b3261e;
+  --neutral-line: #7590a8;
+  --scoreboard: #0e2a47;
+  --shadow: 0 6px 24px rgb(14 42 71 / 0.2);
+  --gutter: clamp(1rem, 4vw, 3rem);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #10271f;
-    --tint: #163127;
-    --band: #1e3e32;
-    --line: #3c6151;
-    --ink: #84d6b1;
-    --text: #eef4f0;
-    --quiet: #adc4b9;
-    --fill: #eef4f0;
-    --on-fill: #10271f;
-    --mark: #ffd84d;
-    --bad: #ffa794;
-    --neutral-line: #8ba398;
-    --shadow: 0 6px 24px rgb(0 0 0 / 0.4);
+    --sky: #114b85;
+    --paper: #0b2a4a;
+    --tint: #10345a;
+    --band: #1b4672;
+    --line: #3d6a96;
+    --ink: #9ad4f7;
+    --text: #eef6fc;
+    --quiet: #b3cbe0;
+    --fill: #eef6fc;
+    --on-fill: #0b2a4a;
+    --bad: #ffab9c;
+    --neutral-line: #8aa9c6;
+    --scoreboard: #061c34;
+    --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
   }
 }
 
@@ -55,7 +67,7 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--text);
-  font-family: var(--font-atkinson), system-ui, sans-serif;
+  font-family: var(--font-archivo), system-ui, sans-serif;
   font-size: 1.0625rem;
   line-height: 1.55;
   overflow-wrap: break-word;
@@ -87,25 +99,31 @@ ul {
 h1,
 h2,
 h3 {
-  letter-spacing: -0.02em;
   text-wrap: balance;
 }
 
+h1,
+h2,
+.figure,
+.bib-number {
+  font-stretch: 66%;
+  font-weight: 900;
+}
+
 h1 {
-  font-size: clamp(2.25rem, 1.4rem + 3.1vw, 3.75rem);
-  font-weight: 800;
-  line-height: 1.04;
+  font-size: clamp(2.75rem, 1.4rem + 4.6vw, 5.5rem);
+  letter-spacing: -0.01em;
+  line-height: 0.94;
 }
 
 h2 {
-  font-size: clamp(1.75rem, 1.4rem + 1.3vw, 2.375rem);
-  font-weight: 750;
-  line-height: 1.12;
+  font-size: clamp(2.125rem, 1.6rem + 1.9vw, 3.25rem);
+  line-height: 1;
 }
 
 h3 {
   font-size: 1.375rem;
-  font-weight: 700;
+  font-weight: 750;
   line-height: 1.25;
 }
 
@@ -173,7 +191,7 @@ select {
 .highlight {
   padding: 0.05em 0.3em;
   margin-inline: -0.3em;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--mark);
   color: var(--on-mark);
   box-decoration-break: clone;
@@ -207,10 +225,8 @@ select {
 }
 
 .figure {
-  font-size: 3rem;
-  font-weight: 750;
-  letter-spacing: -0.03em;
-  line-height: 1;
+  font-size: 4.5rem;
+  line-height: 0.9;
 }
 
 .button {
@@ -228,7 +244,7 @@ select {
   background: var(--band);
 }
 
-/* Page frame */
+/* Page frame. Sections run edge to edge, and their padding keeps the content in one column. */
 
 .skip {
   position: absolute;
@@ -245,11 +261,9 @@ select {
 }
 
 .masthead,
-main,
+main > *,
 .footer {
-  width: min(100%, 78rem);
-  margin-inline: auto;
-  padding-inline: clamp(1rem, 4vw, 3rem);
+  padding-inline: max(var(--gutter), calc((100% - 78rem) / 2));
 }
 
 .masthead {
@@ -257,11 +271,12 @@ main,
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding-block: 1rem;
+  padding-block: 0.75rem;
+  background: var(--sky);
 }
 
 .masthead p {
-  font-weight: 750;
+  font-weight: 800;
 }
 
 .masthead nav {
@@ -271,12 +286,14 @@ main,
 
 .masthead a {
   padding-block: 0.5rem;
+  color: var(--text);
 }
 
 main {
   display: grid;
-  gap: clamp(3.5rem, 8vw, 6rem);
-  padding-block: clamp(1rem, 3vw, 2.25rem) 5rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(3.5rem, 7vw, 5.5rem);
+  padding-bottom: 5rem;
 }
 
 main > *,
@@ -293,85 +310,212 @@ section [id="how-title"] {
 
 .footer {
   padding-block: 1.5rem 2.5rem;
+  background: var(--tint);
   color: var(--quiet);
 }
 
-.footer p {
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--line);
-}
-
-/* Hero */
+/* The race. --track-* repeat makeTrack() in lib/track.ts, so the text stays on the infield. */
 
 .hero {
+  --track-margin: 8px;
+  --track-lane: clamp(9px, calc(100vw / 70), 22px);
+  --track-inset: calc(var(--track-margin) + 6 * var(--track-lane));
+  position: relative;
+  padding-block: calc(var(--track-inset) + 3rem);
+  padding-right: calc(var(--track-inset) + 1rem);
+  background: var(--sky);
+}
+
+.track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.track canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.track-tag,
+.track-hover {
+  position: absolute;
+  padding: 0.125rem 0.625rem;
+  border-radius: 4px;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.track-tag {
+  background: var(--mark);
+  color: var(--on-mark);
+}
+
+.track-tag[data-side="below"] {
+  translate: -50% 0.5rem;
+}
+
+.track-tag[data-side="above"] {
+  translate: -50% calc(-100% - 0.5rem);
+}
+
+.track-tag[data-side="left"] {
+  translate: calc(-100% - 0.5rem) -50%;
+}
+
+.track-hover {
+  z-index: 2;
+  background: var(--navy);
+  color: #ffffff;
+  translate: 0.75rem -2.25rem;
+}
+
+.track-hover[data-flip] {
+  translate: calc(-100% - 0.75rem) -2.25rem;
+}
+
+.hero-field {
+  position: relative;
   display: grid;
-  gap: 2rem clamp(2rem, 5vw, 4.5rem);
-}
-
-@media (min-width: 60rem) {
-  .hero {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-    grid-template-rows: auto 1fr;
-    align-items: start;
-  }
-
-  .hero .sheet {
-    grid-area: 1 / 2 / span 2;
-  }
-}
-
-.summary {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.summary-rank {
-  font-size: clamp(1.25rem, 1.1rem + 0.6vw, 1.5rem);
-  line-height: 1.35;
-  text-wrap: pretty;
+  gap: 2.25rem;
 }
 
 .intro {
   display: grid;
   gap: 1.25rem;
+  max-width: 40rem;
 }
 
 .intro .lead {
   font-size: 1.125rem;
 }
 
-/* The answer sheet, with the clipped corner real forms use to show which way is up. */
+.intro a {
+  color: inherit;
+}
 
-.sheet {
-  --cut: 2.25rem;
-  position: relative;
-  isolation: isolate;
+.standing-now {
   display: grid;
-  gap: 1.125rem;
-  min-width: 0;
-  padding: clamp(1.125rem, 3vw, 1.875rem);
-  background: var(--ink);
-  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%);
+  justify-items: start;
+  gap: 1.5rem;
 }
 
-.sheet::before {
-  content: "";
+@media (min-width: 60rem) {
+  .hero {
+    --track-margin: 16px;
+    padding-right: calc(var(--track-inset) + clamp(3rem, 7vw, 8rem));
+  }
+
+  .hero-field {
+    grid-template-columns: minmax(0, 1fr) 19rem;
+    align-items: center;
+    gap: clamp(2rem, 4vw, 4rem);
+  }
+
+  .standing-now {
+    justify-items: center;
+  }
+}
+
+/* The number pinned to a runner's shirt. Paper stays white at night. */
+.bib {
+  position: relative;
+  width: min(100%, 19rem);
+  padding: 2.5rem 1.5rem 1.375rem;
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 0.875rem 1.625rem, var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 0.875rem) 1.625rem, var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at 0.875rem calc(100% - 0.875rem), var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 0.875rem) calc(100% - 0.875rem), var(--navy) 0 3px, transparent 3.5px),
+    #ffffff;
+  box-shadow: 0 3px 0 rgb(14 42 71 / 0.25);
+  color: var(--navy);
+  line-height: 1.35;
+  text-align: center;
+  rotate: -2deg;
+}
+
+.bib-lanes {
   position: absolute;
-  z-index: -1;
-  inset: 2px;
-  background: var(--tint);
-  clip-path: polygon(0 0, calc(100% - var(--cut) + 1px) 0, 100% calc(var(--cut) - 1px), 100% 100%, 0 100%);
+  inset: 0 0 auto;
+  height: 0.75rem;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(
+    to right,
+    var(--lane-1) 0 16.67%,
+    var(--lane-2) 0 33.33%,
+    var(--lane-3) 0 50%,
+    var(--lane-4) 0 66.67%,
+    var(--lane-5) 0 83.33%,
+    var(--lane-6) 0
+  );
 }
 
-.sheet[data-state="offline"] {
-  background: var(--neutral-line);
+.bib-number {
+  margin-bottom: 0.75rem;
+  font-size: 9rem;
+  letter-spacing: -0.02em;
+  line-height: 0.8;
 }
 
-.sheet-status {
+.bib-number[data-long] {
+  font-size: 7rem;
+}
+
+.bib-note {
+  margin-top: 0.25rem;
+  color: #4a6076;
+  font-size: 0.9375rem;
+}
+
+.race-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 22rem;
+}
+
+.race-picker button {
+  min-height: 2.75rem;
+  padding: 0.375rem 1rem;
+  border: 2px solid var(--text);
+  border-radius: 99px;
+  background: none;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.race-picker button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--sky);
+}
+
+@media (min-width: 60rem) {
+  .race-picker {
+    justify-content: center;
+  }
+}
+
+/* What the agent is doing now */
+
+.training {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.training > p,
+.caption {
+  max-width: 68ch;
+}
+
+.training-status {
   display: flex;
   flex-wrap: wrap;
   gap: 0.125rem 1.25rem;
-  padding-right: 1.5rem;
 }
 
 .status {
@@ -382,11 +526,11 @@ section [id="how-title"] {
 }
 
 .status-dot {
-  width: 0.75rem;
-  height: 0.75rem;
-  border: 2px solid var(--ink);
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid var(--text);
   border-radius: 50%;
-  background: var(--ink);
+  background: var(--mark);
 }
 
 [data-state="offline"] .status-dot {
@@ -394,121 +538,106 @@ section [id="how-title"] {
   background: none;
 }
 
-.sheet-headline {
-  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
-}
-
-.sheet-caption {
-  color: var(--quiet);
-  font-size: 1rem;
-}
-
-.rounds {
+.lanes {
   display: grid;
-  margin-inline: calc(-1 * clamp(1.125rem, 3vw, 1.875rem) + 2px);
+  gap: 3px;
+  margin-block: 0.5rem;
 }
 
-.round {
+.lane {
+  --lane: var(--lane-1);
   display: grid;
-  grid-template-columns: 1.125rem 4.5rem minmax(0, 1fr) 5.25rem;
+  grid-template-columns: 8rem minmax(0, 1fr);
   align-items: center;
-  column-gap: clamp(0.375rem, 1.4vw, 0.875rem);
-  min-height: 2.75rem;
-  padding-right: clamp(0.75rem, 2vw, 1.5rem);
 }
 
-.round:nth-child(odd) {
-  background: var(--band);
+.lane:nth-child(6n + 2) {
+  --lane: var(--lane-2);
 }
 
-/* Timing marks: the black ticks a scanner uses to find each row. */
-.round-mark {
-  height: 0.5rem;
-  background: var(--fill);
+.lane:nth-child(6n + 3) {
+  --lane: var(--lane-3);
 }
 
-.round[data-status="testing"] .round-name,
-.round[data-status="testing"] .round-status {
+.lane:nth-child(6n + 4) {
+  --lane: var(--lane-4);
+}
+
+.lane:nth-child(6n + 5) {
+  --lane: var(--lane-5);
+}
+
+.lane:nth-child(6n) {
+  --lane: var(--lane-6);
+}
+
+.lane-name {
+  display: grid;
+  line-height: 1.3;
+}
+
+.lane-name span {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.lane-parts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.lane-parts > span {
+  display: grid;
+  place-items: center;
+  height: 3.25rem;
+  background: var(--lane);
+  font-size: 0.9375rem;
   font-weight: 700;
 }
 
-.round-name,
-.round-status {
-  font-size: 0.9375rem;
-  white-space: nowrap;
+.lane-parts > [data-role="test"] {
+  border: 2px dashed var(--lane);
+  background: none;
 }
 
-.round[data-status="waiting"] .round-status {
-  color: var(--quiet);
+[data-status="graded"] .lane-parts > [data-role="test"] {
+  border-style: solid;
 }
 
-.round .bubbles {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 3.375rem);
-  gap: clamp(0.25rem, 1vw, 0.625rem);
-}
-
-.bubble {
-  display: grid;
-  place-items: center;
-  height: 1.875rem;
-  border: 1.5px solid var(--line);
-  border-radius: 50%;
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 0.875rem;
-  font-weight: 650;
-  line-height: 1;
-  transition:
-    background-color 0.6s,
-    border-color 0.6s,
-    color 0.6s;
-}
-
-.bubble[data-role="test"] {
-  border: 2.5px solid var(--ink);
-}
-
-[data-status="graded"] .bubble[data-role="test"],
-.bubble[data-role="done"] {
-  border-color: var(--fill);
-  background: var(--fill);
-  color: var(--on-fill);
-}
-
-[data-status="testing"] .bubble[data-role="test"],
-.bubble[data-role="now"],
-.bubble[data-role="best"] {
-  border-color: var(--fill);
+[data-status="testing"] .lane-parts > [data-role="test"] {
+  border: 0;
   background: var(--mark);
   color: var(--on-mark);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  [data-status="testing"] .bubble[data-role="test"],
-  .steps .bubble[data-role="now"] {
-    /* Draws the eye to the round in progress, then rests: it stops inside 5 seconds. */
-    animation: working 1.2s ease-in-out 4 alternate;
-  }
+[data-status="waiting"] .lane-parts > [data-role="study"] {
+  background: color-mix(in srgb, var(--lane) 28%, var(--paper));
 }
 
-@keyframes working {
-  to {
-    background: var(--paper);
-    color: var(--ink);
-  }
+[data-status="waiting"] .lane-parts > [data-role="test"] {
+  color: var(--quiet);
 }
 
-.bubble.small {
+/* One experiment, or one step, as a runner's dot */
+.bubble {
   flex: none;
-  width: 1.375rem;
-  height: 0.875rem;
-  border-width: 2px;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--neutral-line);
+  border-radius: 50%;
 }
 
-.bubble[data-role="todo"] {
-  border-color: var(--ink);
+.bubble[data-role="done"] {
+  border-color: var(--lane-5);
+  background: var(--lane-5);
+}
+
+.bubble[data-role="now"],
+.bubble[data-role="best"] {
+  border-color: var(--text);
+  background: var(--mark);
 }
 
 .bubble[data-role="failed"] {
@@ -524,24 +653,18 @@ section [id="how-title"] {
 .recent {
   display: grid;
   gap: 0.875rem;
-  padding-top: 1.125rem;
-  border-top: 1px solid var(--line);
 }
 
-.recent h3 {
-  font-size: 1.0625rem;
-  letter-spacing: 0;
-}
-
-.recent-bubbles {
-  display: grid;
-  grid-template-columns: repeat(10, minmax(0, 2.875rem));
-  gap: 0.5rem clamp(0.25rem, 1vw, 0.5rem);
+.recent-bubbles,
+.steps-bubbles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .recent-bubbles .bubble {
-  height: 1.5rem;
-  border-width: 2px;
+  width: 1.75rem;
+  height: 1.75rem;
 }
 
 .key {
@@ -561,18 +684,10 @@ section [id="how-title"] {
   gap: 0.625rem;
 }
 
-.steps-bubbles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
 .timing {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7.25rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
   gap: 0.875rem 1.25rem;
-  padding-top: 1.125rem;
-  border-top: 1px solid var(--line);
 }
 
 dt {
@@ -581,21 +696,43 @@ dt {
 }
 
 dd {
-  font-weight: 650;
+  font-weight: 700;
 }
 
 .other-jobs {
   display: grid;
-  gap: 0.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
+  gap: 0.625rem;
+  padding-top: 1.25rem;
+  border-top: 2px solid var(--band);
 }
 
 .other-jobs li {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 0 1rem;
+  gap: 0.125rem 1rem;
+}
+
+.laps {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.laps > [aria-hidden] {
+  display: flex;
+  gap: 2px;
+}
+
+.laps [aria-hidden] span {
+  width: 1.5rem;
+  height: 0.75rem;
+  background: var(--band);
+}
+
+.laps [aria-hidden] [data-done] {
+  background: var(--lane-5);
 }
 
 .notice {
@@ -634,23 +771,41 @@ dd {
   line-height: 1.5;
 }
 
-/* The computer */
+/* The computer, as the stadium's scoreboard: navy in both themes, so it brings its own colours. */
 
 .machine {
+  --paper: var(--scoreboard);
+  --band: #24486d;
+  --line: #4a7199;
+  --ink: #8fd0f3;
+  --text: #ffffff;
+  --quiet: #b9d2e6;
+  --neutral-line: #8aa9c6;
+  padding-block: clamp(2.25rem, 5vw, 3.5rem);
+  background: var(--paper);
+  color: var(--text);
   display: grid;
   gap: 1.75rem clamp(2rem, 5vw, 4rem);
 }
 
 @media (min-width: 60rem) {
   .machine {
-    grid-template-columns: 13rem minmax(0, 1fr) 17rem;
+    grid-template-columns: 15rem minmax(0, 1fr) 17rem;
     align-items: start;
   }
 }
 
 .machine h2 {
-  margin-bottom: 0.5rem;
-  font-size: 1.375rem;
+  margin-bottom: 0.25rem;
+}
+
+.machine-load .figure {
+  color: var(--mark);
+}
+
+.machine-load h2 + p {
+  margin-bottom: 1.25rem;
+  color: var(--quiet);
 }
 
 .meter {
@@ -664,7 +819,7 @@ dd {
   display: block;
   height: 100%;
   border-radius: 2px;
-  background: var(--ink);
+  background: var(--mark);
   transition: width 0.6s;
 }
 
@@ -705,7 +860,7 @@ dd {
 }
 
 .legend [data-series="gpu"]::before {
-  background: var(--ink);
+  background: var(--mark);
 }
 
 .spark-plot {
@@ -756,6 +911,11 @@ svg .line {
 
 svg .gpu {
   stroke: var(--ink);
+}
+
+/* Yellow is the agent's colour, and this is its machine. */
+.machine svg .gpu {
+  stroke: var(--mark);
 }
 
 svg .cpu {
@@ -883,30 +1043,28 @@ svg .crosshair {
   line-height: 1.2;
 }
 
-/* Where the agent stands in the field: the shaded stretch is everyone it is ahead of. */
+/* Where the agent stands in the field, as a straight stretch of the track. */
 .field {
   position: relative;
-  height: 0.75rem;
-  margin-top: 0.5rem;
-  border-radius: 2px;
-  background: var(--band);
+  height: 1.25rem;
+  margin-top: 0.75rem;
+  background: linear-gradient(var(--lane-5) 0 46%, var(--paper) 0 54%, var(--lane-6) 0);
 }
 
 .field span {
   position: absolute;
   top: 50%;
-  width: 1.625rem;
-  height: 1.125rem;
-  border: 2px solid var(--paper);
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 4px solid var(--navy);
   border-radius: 50%;
-  background: var(--fill);
+  background: var(--mark);
   translate: -50% -50%;
 }
 
 .field-ends {
   display: flex;
   justify-content: space-between;
-  margin-top: -0.375rem;
   font-size: 0.9375rem;
 }
 
@@ -972,7 +1130,7 @@ svg .crosshair {
   min-width: 4.5rem;
 }
 
-.dot-axis[data-direction="maximize"] .better {
+.dot-axis .better {
   text-align: right;
 }
 
@@ -1165,11 +1323,12 @@ tbody tr:nth-child(odd) {
   display: grid;
   grid-row: span 2;
   place-items: center;
-  height: 1.75rem;
-  border: 2px solid var(--ink);
-  border-radius: 50%;
-  color: var(--ink);
-  font-weight: 700;
+  height: 2.75rem;
+  background: var(--lane-6);
+  color: #ffffff;
+  font-size: 1.75rem;
+  font-stretch: 66%;
+  font-weight: 900;
   line-height: 1;
 }
 
@@ -1277,13 +1436,12 @@ tbody tr:nth-child(odd) {
 }
 
 @media (max-width: 30rem) {
-  .round {
-    grid-template-columns: 0.75rem 3.75rem minmax(0, 1fr) 4.75rem;
+  .lane {
+    grid-template-columns: 6.25rem minmax(0, 1fr);
   }
 
-  .round-name,
-  .round-status {
-    font-size: 0.875rem;
+  .lane-parts > span {
+    font-size: 0.75rem;
   }
 
   .dotplot li,

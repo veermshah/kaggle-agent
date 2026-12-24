@@ -8,6 +8,7 @@ import { tooltipPosition } from "./Sparkline";
 
 /**
  * Best practice score so far, as a step line: it holds level until an experiment beats it.
+ * Up is always better: when lower scores win, the scale is flipped.
  * Lines live in a stretched SVG and all text is HTML, so the chart fits any width without measuring it.
  */
 export function StepChart({ competition, end }: { competition: Competition; end: number }) {
@@ -31,7 +32,10 @@ export function StepChart({ competition, end }: { competition: Competition; end:
   const start = times[0];
   const stop = Math.max(end, times[times.length - 1], start + 60_000);
   const x = (t: number) => ((t - start) / (stop - start)) * 100;
-  const y = (score: number) => ((domain[1] - score) / (domain[1] - domain[0])) * 100;
+  const y = (score: number) => {
+    const height = ((score - domain[0]) / (domain[1] - domain[0])) * 100;
+    return metric.direction === "maximize" ? 100 - height : height;
+  };
 
   const path = progress.reduce(
     (d, p, i) => (i === 0 ? `M${x(times[0])},${y(p.score)}` : `${d}H${x(times[i])}V${y(p.score)}`),
@@ -42,7 +46,6 @@ export function StepChart({ competition, end }: { competition: Competition; end:
   const shown = active === null ? null : Math.min(active, last);
   const point = shown === null ? null : progress[shown];
   const gain = shown ? progress[shown].score - progress[shown - 1].score : null;
-  const better = metric.direction === "maximize" ? "higher" : "lower";
   const showTime = stop - start < 36 * 3_600_000;
   const xTicks = [0, 1 / 3, 2 / 3, 1].map((f) => new Date(start + f * (stop - start)).toISOString());
 
@@ -126,8 +129,9 @@ export function StepChart({ competition, end }: { competition: Competition; end:
         {point && `${formatScore(point.score, digits)}, ${point.model_label ?? ""}, ${formatDateTime(point.t, timeZone)}`}
       </span>
       <p className="chart-note">
-        Each dot is an experiment that set a new best, and {better} is better. The scale is zoomed in, because the gains
-        are small.
+        Up is better, and each dot is an experiment that set a new best.
+        {metric.direction === "minimize" && " Lower scores win here, so the scale runs from high to low."} It is zoomed in,
+        because the gains are small.
       </p>
       <details className="as-table">
         <summary>Show these scores as a table</summary>

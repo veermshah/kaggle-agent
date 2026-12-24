@@ -4,13 +4,16 @@ import type { Direction } from "@/lib/snapshot";
 
 export type DotRow = { key: string; label: ReactNode; detail?: ReactNode; value: number; strong?: boolean };
 
-/** One dot per row on a shared, zoomed-in scale. The exact value is printed beside every row. */
+/** One dot per row on a shared, zoomed-in scale. Right is always better. The exact value is printed beside every row. */
 export function DotPlot({ rows, direction }: { rows: DotRow[]; direction: Direction }) {
   const values = rows.map((r) => r.value);
   const min = Math.min(...values);
   const span = Math.max(...values) - min;
   const digits = Math.min(...values.map(scoreDigits));
-  const x = (v: number) => (span ? 6 + ((v - min) / span) * 88 : 50);
+  const x = (v: number) => {
+    const share = (v - min) / span;
+    return span ? 6 + (direction === "maximize" ? share : 1 - share) * 88 : 50;
+  };
   return (
     <div className="dotplot">
       <ul>
@@ -28,9 +31,9 @@ export function DotPlot({ rows, direction }: { rows: DotRow[]; direction: Direct
         ))}
       </ul>
       {span > 0 && (
-        <p className="dot-axis" data-direction={direction}>
+        <p className="dot-axis">
           <span aria-hidden="true" />
-          <span className="better">{direction === "maximize" ? "Better →" : "← Better"}</span>
+          <span className="better">Better →</span>
           <span aria-hidden="true" />
         </p>
       )}

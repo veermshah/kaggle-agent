@@ -51,6 +51,13 @@ Checks: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 
 ## Design notes
 
-Cross-validation is a practice exam, so the agent's work is drawn as a machine-graded answer sheet. Each round is a
-row, each part of the data a bubble, and the part being tested is filled in once graded. Yellow always means "new best"
-or "happening now". The typeface is Atkinson Hyperlegible Next (SIL Open Font License, `assets/fonts/OFL.txt`).
+A leaderboard is a race, so the page opens on a running track seen from above. Each dot is a team, placed by rank from
+the start (last place) to the finish line (first), and the yellow one is the agent at its real rank. Past 6,000 teams
+the track draws an evenly spaced sample. `lib/track.ts` holds the geometry, and the `--track-*` values in `globals.css`
+repeat its sizes so the text stays on the infield.
+
+The six lane colours come back wherever something is running: each round of cross-validation is a lane, split into the
+parts of the data. Yellow always means the agent, "happening now" or a new best. In every chart, up or right is better,
+even when lower scores win. The race runs once per page load and is skipped for people who prefer reduced motion. The
+typeface is Archivo, whose width axis gives the condensed race numbers (SIL Open Font License,
+`assets/fonts/OFL.txt`).

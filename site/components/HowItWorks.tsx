@@ -18,7 +18,7 @@ export function HowItWorks() {
           <p>It chooses a type of model, its settings and which extra clues to compute from the data.</p>
         </li>
         <li>
-          <h3>Sit a practice exam</h3>
+          <h3>Run practice rounds</h3>
           <p>
             Each model is tested on data it hasn’t seen. That practice score, called cross-validation, decides which ideas
             survive.

@@ -7,16 +7,16 @@ import { TimeAgo, useClock } from "./clock";
 import { Term } from "./Term";
 
 /**
- * The agent's current work, drawn as a multiple-choice answer sheet. Each round of cross-validation is a row,
- * each part of the data a bubble, and the part being tested gets filled in once it has been graded.
+ * The agent's current work, drawn as running lanes. Each round of cross-validation is a lane, split into the parts
+ * of the data. The part the model is tested on is the gap in its lane.
  */
-export function AnswerSheet({ snapshot, unreachable }: { snapshot: Snapshot | null; unreachable: boolean }) {
+export function Training({ snapshot, unreachable }: { snapshot: Snapshot | null; unreachable: boolean }) {
   const state = useClock((now) => (snapshot ? liveState(snapshot, now) : null));
 
   if (!snapshot || !state) {
     return (
-      <section className="sheet" aria-labelledby="now">
-        <h2 id="now" className="sheet-headline">
+      <section className="training" aria-labelledby="now">
+        <h2 id="now">
           Waiting for the agent’s first update
         </h2>
         <p>
@@ -33,8 +33,8 @@ export function AnswerSheet({ snapshot, unreachable }: { snapshot: Snapshot | nu
   const offline = state === "offline";
 
   return (
-    <section className="sheet" aria-labelledby="now" data-state={state}>
-      <div className="sheet-status">
+    <section className="training" aria-labelledby="now" data-state={state}>
+      <div className="training-status">
         <span className="status">
           <span className="status-dot" aria-hidden="true" />
           {stateLabel[state]}
@@ -46,7 +46,7 @@ export function AnswerSheet({ snapshot, unreachable }: { snapshot: Snapshot | nu
       </div>
 
       <div aria-live="polite">
-        <h2 id="now" className="sheet-headline">
+        <h2 id="now">
           {offline ? "The agent isn’t running right now" : snapshot.agent.headline}
         </h2>
       </div>
@@ -76,9 +76,13 @@ export function AnswerSheet({ snapshot, unreachable }: { snapshot: Snapshot | nu
                 Also running: <strong>{job.model_label ?? "a model"}</strong>
                 {job.resource && ` on the ${job.resource.toUpperCase()}`}
               </span>
-              <span className="quiet">
-                {job.folds_total ? `${job.folds_done ?? 0} of ${job.folds_total} rounds done` : "In progress"}
-              </span>
+              {job.folds_total && progressForm(job) === "rounds" ? (
+                <Laps done={job.folds_done ?? 0} total={job.folds_total} />
+              ) : (
+                <span className="quiet">
+                  {job.folds_total ? `${job.folds_done ?? 0} of ${job.folds_total} steps done` : "In progress"}
+                </span>
+              )}
             </li>
           ))}
         </ul>
@@ -102,42 +106,58 @@ function Job({ job, generatedAt }: { job: RunningJob; generatedAt: string }) {
       {form === "rounds" && <Rounds done={done} total={total} />}
       {form === "steps" && <Steps done={done} total={total} />}
       {form === "rounds" ? (
-        <p className="sheet-caption">
-          The data is cut into {total} parts. Each round, the model studies {total - 1} of them and is tested on the one
-          it hasn’t seen. The average is its <Term name="practice">practice score</Term>.
+        <p className="caption">
+          Before racing, a model runs {total} practice rounds. Each one hides a different part of the data, trains on the
+          rest, then tests the model on the hidden part. The average is its <Term name="practice">practice score</Term>.
         </p>
       ) : (
-        job.plain && <p className="sheet-caption">{job.plain}</p>
+        job.plain && <p className="caption">{job.plain}</p>
       )}
       <Timing job={job} generatedAt={generatedAt} />
     </>
   );
 }
 
+const testLabel = { graded: "Tested", testing: "Hidden", waiting: "Hidden" } as const;
+
 function Rounds({ done, total }: { done: number; total: number }) {
   const indexes = Array.from({ length: total }, (_, i) => i);
   return (
-    <div className="rounds" role="img" aria-label={`${done} of ${total} rounds finished`}>
+    <div className="lanes" role="img" aria-label={`${done} of ${total} rounds finished`}>
       {indexes.map((round) => {
         const status = round < done ? "graded" : round === done ? "testing" : "waiting";
         return (
-          <div className="round" data-status={status} key={round}>
-            <span className="round-mark" />
-            <span className="round-name">Round {round + 1}</span>
-            <span className="bubbles">
+          <div className="lane" data-status={status} key={round}>
+            <span className="lane-name">
+              <strong>Round {round + 1}</strong>
+              <span>{{ graded: "Finished", testing: "Running now", waiting: "Up next" }[status]}</span>
+            </span>
+            <span className="lane-parts">
               {indexes.map((part) => (
-                <span className="bubble" data-role={part === round ? "test" : "study"} key={part}>
-                  {String.fromCharCode(65 + part)}
+                <span data-role={part === round ? "test" : "study"} key={part}>
+                  {part === round && testLabel[status]}
                 </span>
               ))}
-            </span>
-            <span className="round-status">
-              {{ graded: "Graded", testing: "In progress", waiting: "Up next" }[status]}
             </span>
           </div>
         );
       })}
     </div>
+  );
+}
+
+function Laps({ done, total }: { done: number; total: number }) {
+  return (
+    <span className="laps">
+      <span aria-hidden="true">
+        {Array.from({ length: total }, (_, i) => (
+          <span data-done={i < done || undefined} key={i} />
+        ))}
+      </span>
+      <span className="quiet">
+        {done} of {total} rounds
+      </span>
+    </span>
   );
 }
 

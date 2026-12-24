@@ -3,12 +3,13 @@ import localFont from "next/font/local";
 import { DESCRIPTION, PORTFOLIO_URL, SITE_URL, TITLE } from "@/lib/site";
 import "./globals.css";
 
-// Atkinson Hyperlegible Next: drawn so that similar characters (0/O, 1/l/I, 6/8) can't be confused, which suits
-// a page made of long decimals. Bundled rather than fetched, so builds need no network.
-const atkinson = localFont({
-  src: "../assets/fonts/atkinson-hyperlegible-next-latin-wght-normal.woff2",
-  weight: "200 800",
-  variable: "--font-atkinson",
+// Archivo has a width axis, so one file gives both the condensed race numbers and the normal-width text.
+// Bundled rather than fetched, so builds need no network.
+const archivo = localFont({
+  src: "../assets/fonts/archivo-latin-wdth-wght-normal.woff2",
+  weight: "100 900",
+  declarations: [{ prop: "font-stretch", value: "62% 125%" }],
+  variable: "--font-archivo",
   display: "swap",
 });
 
@@ -25,14 +26,14 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   colorScheme: "light dark",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#10271f" },
+    { media: "(prefers-color-scheme: light)", color: "#8fd0f3" },
+    { media: "(prefers-color-scheme: dark)", color: "#114b85" },
   ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={atkinson.variable}>
+    <html lang="en" className={archivo.variable}>
       <body>{children}</body>
     </html>
   );
