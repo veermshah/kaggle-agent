@@ -59,6 +59,9 @@ validation) and the `original_target_stats` features.
   solvers.NAME.verify:verify`, then `solver register --name NAME --file FILE` for each better solution. `verify(path)`
   returns the exact score or raises.
 
+Both leave the rules at `unknown` and autosubmit off, and need no task, target or folds. They use files already in
+`data/` or `data/raw/` if a sample submission is there, and download them otherwise.
+
 README ("Code competitions", "Exactly scored competitions") has the details. Skip sections 2 and 3 for these; `status`
 lists candidates, and `loop --no-propose --keep-alive` runs the autosubmit checks if the user has authorized them.
 

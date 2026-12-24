@@ -9,7 +9,8 @@ A solver only has to write a submission file. The competition's verifier, chosen
   stdout, `{"score": 123.4}`. Anything else means invalid. A leading `python` stands for this interpreter.
 
 Both run in their own process from the repository root, without credentials in the environment.
-KAGGLE_AGENT_DATA_DIR (and `{data}` in a command) is the folder with the competition's files.
+KAGGLE_AGENT_DATA_DIR (and `{data}` in a command) is the folder with the competition's files
+(the one its sample submission is in).
 """
 from __future__ import annotations
 
@@ -54,10 +55,12 @@ def run_verifier(ws, path: Path) -> float:
     from core.settings import PROJECT_ROOT
     from experiments.sandbox import sanitized_env
     from submissions.builder import SubmissionError
-    external = ws.load_config().get("external") or {}
+    config = ws.load_config()
+    external = config.get("external") or {}
     if external.get("kind") != "exact" or not external.get("verifier"):
         raise SubmissionError(f"{ws.slug} has no verifier; see `start --kind exact`")
-    values = {"{file}": str(Path(path).resolve()), "{data}": str(ws.data_dir.resolve())}
+    data = (ws.data_dir / (config["data"].get("sample_submission_file") or "x")).resolve().parent
+    values = {"{file}": str(Path(path).resolve()), "{data}": str(data)}
     cmd = verifier_command(external["verifier"])
     for key, value in values.items():
         cmd = [part.replace(key, value) for part in cmd]
