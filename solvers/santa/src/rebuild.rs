@@ -222,9 +222,8 @@ impl<'s, 'p> Finder<'s, 'p> {
                 new += 1;
             } else if self.s.gone[y as usize] {
                 kept += 1;
-            } else if !self.inside[y as usize] {
-                return; // there only thanks to x
             }
+            // Anything else in V but not in K hangs on x now; making it another way turns the dependence round for free.
         }
         if new > self.max_new || (new == 0 && kept >= self.cone) {
             return;

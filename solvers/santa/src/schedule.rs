@@ -311,7 +311,7 @@ mod tests {
         let targets: Vec<u64> = (0..12).map(|i| 1_000_003 * (i * i + 3) + 77 * i).collect();
         let mut p = Puzzle { id: "t".into(), starts: vec![2, 3, 7], targets, limit: 1 << 40, registers: 48 };
         let mut rng = Rng::new(3);
-        let values = construct(&p, &mut rng);
+        let values = construct(&p, 0.0, 0.0, &mut rng);
         let s = State::new(&p, &values);
         let mut sc = Scheduler::new(&s, &mut rng).unwrap();
         sc.evaluate();

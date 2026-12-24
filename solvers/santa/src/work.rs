@@ -30,6 +30,9 @@ struct Plan {
     kind: String,
     hot: Option<f64>,
     params: Params,
+    /// Share of a fresh run spent on growing the set target by target, and the spares meanwhile.
+    grow: f64,
+    grow_spares: f64,
 }
 
 pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), String> {
@@ -41,6 +44,8 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
         rounds: args.num("rounds", 1e9)? as usize,
         kind: args.get("kind").unwrap_or("mix").into(),
         hot: args.get("hot").map(|_| args.num("hot", 1.0)).transpose()?,
+        grow: args.num("grow", 0.5)?,
+        grow_spares: args.num("grow-spares", 0.3)?,
         params: {
             let d = Params::default();
             Params {
@@ -107,15 +112,21 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
             ("mix", _) => ["fresh", "reheat"][round % 2],
             (k, _) => k,
         };
-        let values = match &best {
+        let mut values = match &best {
             Some(b) if kind == "reheat" => replay(p, b).unwrap(),
-            _ => construct(p, rng),
+            _ => construct(p, 0.0, 0.0, rng),
         };
-        let start = State::new(p, &values).cost();
+        let mut start = State::new(p, &values).cost();
         // Long programs need more time per run, tiny ones hardly any.
         let size = best.as_ref().map_or(start, |b| b.len().min(start)) as f64 / 120.0;
         let seconds = (plan.base * size.powf(1.5) * 2f64.powi(round as i32 / 2)).clamp(0.2, plan.longest);
-        Running { kind: kind.into(), seed: rng.next() >> 16, start, seconds, done: 0.0, values }
+        let mut done = 0.0;
+        if kind == "fresh" && plan.grow > 0.0 {
+            done = plan.grow * seconds;
+            values = construct(p, done, plan.grow_spares, rng);
+            start = State::new(p, &values).cost();
+        }
+        Running { kind: kind.into(), seed: rng.next() >> 16, start, seconds, done, values }
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
     let hot = plan.hot.unwrap_or(if run.kind == "reheat" { 0.3 } else { 1.0 });

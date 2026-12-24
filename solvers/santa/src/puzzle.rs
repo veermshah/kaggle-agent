@@ -76,14 +76,16 @@ pub fn load_puzzles(path: &Path) -> io::Result<Vec<Puzzle>> {
 
 impl Puzzle {
     /// The generator's family as far as the targets show it: `independent` targets fill the range evenly, `structured`
-    /// ones (shared or multiplicative) spread over all magnitudes, `mixed` has some of both. The number is log2(limit).
+    /// ones (shared or multiplicative) spread over all magnitudes, `mixed` has some of both. The number is log2(limit),
+    /// rounded down to tens.
     pub fn family(&self) -> String {
         let bits = (self.limit as f64).log2().round();
+        let size = if bits < 35.0 { "small".into() } else { format!("{}", (bits / 10.0).floor() * 10.0) };
         let small = self.targets.iter().filter(|&&t| t < self.limit / 20).count() as f64 / self.targets.len() as f64;
         match small {
             _ if bits < 6.0 => "tiny".into(),
-            s if s < 0.3 => format!("independent-{bits}"),
-            s if s < 0.8 => format!("mixed-{bits}"),
+            s if s < 0.3 => format!("independent-{size}"),
+            s if s < 0.8 => format!("mixed-{size}"),
             _ => "structured".into(),
         }
     }

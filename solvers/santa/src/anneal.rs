@@ -214,6 +214,25 @@ impl<'a> Anneal<'a> {
 
     // ---- schedule
 
+    /// Events and rebuild moves, half of the time each, at a fixed number of spares.
+    pub fn stir(&mut self, seconds: f64, spares: f64) {
+        let t0 = Instant::now();
+        let mut rebuild_time = 0.0;
+        self.near.v.clear();
+        loop {
+            let t = t0.elapsed().as_secs_f64();
+            if t >= seconds {
+                return;
+            }
+            if rebuild_time < 0.5 * t {
+                self.rebuild_move(spares, 200);
+                rebuild_time += t0.elapsed().as_secs_f64() - t;
+            } else {
+                (0..32).for_each(|_| self.event(spares));
+            }
+        }
+    }
+
     /// One cooling from the present set, of which `done` seconds have already passed (after a restart). The result is
     /// in `best`, if some set fits the registers. `tick` is called every half minute with the seconds done, to save
     /// the state; it returns false to break off, and then so does this.
@@ -268,7 +287,7 @@ mod tests {
     #[test]
     fn bookkeeping_survives_random_moves() {
         let p = puzzle();
-        let v = construct(&p, &mut Rng::new(1));
+        let v = construct(&p, 0.0, 0.0, &mut Rng::new(1));
         let mut a = Anneal::new(&p, &v, 3);
         a.s.check().unwrap();
         for i in 0..20_000 {
@@ -303,7 +322,7 @@ mod tests {
     #[test]
     fn finds_a_short_valid_program() {
         let p = puzzle();
-        let v = construct(&p, &mut Rng::new(1));
+        let v = construct(&p, 0.0, 0.0, &mut Rng::new(1));
         let mut a = Anneal::new(&p, &v, 3);
         assert!(a.cool(&Params { seconds: 1.0, ..Default::default() }, 0.0, &mut |_, _| true));
         let (prog, _) = a.best.unwrap();
