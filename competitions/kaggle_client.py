@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import sys
 import zipfile
@@ -47,14 +48,20 @@ def _limit_http_waits() -> None:
     HTTPAdapter.send = send_with_timeout
 
 
-def _refused(exc: BaseException | None) -> bool:
-    """True when Kaggle answered with a 4xx, i.e. it saw the request and turned it down."""
+def _http_status(exc: BaseException | None) -> int | None:
+    """The HTTP status Kaggle answered with, or None when there was no answer."""
     while exc is not None:
         code = getattr(getattr(exc, "response", None), "status_code", None)
         if isinstance(code, int):
-            return 400 <= code < 500 and code != 408
+            return code
         exc = exc.__cause__
-    return False
+    return None
+
+
+def _refused(exc: BaseException) -> bool:
+    """True when Kaggle answered with a 4xx, i.e. it saw the request and turned it down."""
+    code = _http_status(exc)
+    return code is not None and 400 <= code < 500 and code != 408
 
 
 class KaggleClient(Protocol):
@@ -66,6 +73,13 @@ class KaggleClient(Protocol):
     def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]: ...
     def submissions(self, slug: str) -> list[dict[str, Any]]: ...
     def leaderboard_position(self, slug: str) -> dict[str, Any]: ...
+    # Code competitions (kernel = "owner/name")
+    def username(self) -> str: ...
+    def push_notebook(self, folder: Path) -> dict[str, Any]: ...
+    def notebook_info(self, kernel: str) -> dict[str, Any] | None: ...
+    def notebook_status(self, kernel: str) -> dict[str, Any]: ...
+    def notebook_output(self, kernel: str, dest: Path, file_name: str) -> Path | None: ...
+    def submit_notebook(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> dict[str, Any]: ...
 
 
 def safe_extract(archive: Path, dest: Path) -> list[Path]:
@@ -196,19 +210,88 @@ class KaggleApiClient:
             archive.unlink()
         return extracted or [p for p in dest.iterdir() if p.is_file()]
 
-    def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]:
+    def _send(self, fn, *args, **kwargs):
+        """A call that changes something at Kaggle: tell a refusal from an unknown outcome."""
         try:
-            resp = self._call(self.api.competition_submit, str(file_path), message, slug, quiet=True)
+            return self._call(fn, *args, **kwargs)
         except KaggleError as exc:
             if isinstance(exc, KaggleAuthError) or _refused(exc):
                 raise NotSubmittedError(str(exc)) from exc
             raise
+
+    @staticmethod
+    def _receipt(resp: Any) -> dict[str, Any]:
         ref, text = str(getattr(resp, "ref", "") or ""), getattr(resp, "message", None)
         if text == UPLOAD_FAILED:
             raise NotSubmittedError("the file upload failed")
         if not ref:
             raise KaggleError(f"Kaggle returned no submission reference: {text or 'empty reply'}")
         return {"ref": ref, "message": text}
+
+    def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]:
+        return self._receipt(self._send(self.api.competition_submit, str(file_path), message, slug, quiet=True))
+
+    # Code competitions
+    def submit_notebook(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> dict[str, Any]:
+        if not isinstance(version, int) or version < 1:     # without one the SDK submits whatever is latest
+            raise NotSubmittedError("a notebook submission needs an exact version number")
+        return self._receipt(self._send(self.api.competition_submit_code, file_name, message, slug, kernel, version,
+                                        quiet=True))
+
+    def username(self) -> str:
+        name = self.api.get_config_value("username")
+        if not name:
+            raise KaggleError("Kaggle did not say which user these credentials belong to")
+        return str(name)
+
+    def push_notebook(self, folder: Path) -> dict[str, Any]:
+        """Upload a notebook folder and start its run. Never a public one, or one with internet access."""
+        meta = json.loads((Path(folder) / "kernel-metadata.json").read_text(encoding="utf-8"))
+        if meta.get("is_private") is not True or meta.get("enable_internet") is not False:
+            raise NotSubmittedError("refusing to push a notebook that is not private and offline")
+        resp = self._send(self.api.kernels_push, str(folder))
+        if getattr(resp, "error", None):
+            raise NotSubmittedError(str(resp.error))
+        version = getattr(resp, "version_number", None)
+        if not version:
+            raise KaggleError("Kaggle returned no notebook version")
+        invalid = [s for kind in ("dataset", "competition", "kernel", "model")
+                   for s in getattr(resp, f"invalid_{kind}_sources", None) or []]
+        return {"version": int(version), "url": getattr(resp, "url", None), "invalid_sources": invalid}
+
+    def notebook_info(self, kernel: str) -> dict[str, Any] | None:
+        """Privacy and latest version of one of our notebooks, or None when there is no such notebook."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+        request = ApiGetKernelRequest()
+        request.user_name, request.kernel_slug = kernel.split("/")
+
+        def get():
+            with self.api.build_kaggle_client() as kaggle:
+                return kaggle.kernels.kernels_api_client.get_kernel(request)
+        try:
+            meta = self._call(get).metadata
+        except KaggleError as exc:
+            if _http_status(exc) in (403, 404):     # Kaggle answers 403 for a name that does not exist
+                return None
+            raise
+        return {"private": getattr(meta, "is_private", None), "version": getattr(meta, "current_version_number", None)}
+
+    def notebook_status(self, kernel: str) -> dict[str, Any]:
+        resp = self._call(self.api.kernels_status, kernel)
+        return {"status": str(getattr(resp.status, "name", resp.status)).lower(),
+                "message": getattr(resp, "failure_message", None)}
+
+    def notebook_output(self, kernel: str, dest: Path, file_name: str) -> Path | None:
+        """Download one output file of the latest run into the empty folder `dest`; None if it was not written."""
+        path = Path(dest) / file_name
+        try:
+            self._call(self.api.kernels_output, kernel, str(dest), file_pattern=f"^{re.escape(file_name)}$",
+                       force=True, quiet=True)
+        except KaggleError as exc:
+            # The SDK writes the run's log last, in the system's encoding; the file itself is already complete.
+            if not (isinstance(exc.__cause__, UnicodeError) and path.exists()):
+                raise
+        return path if path.exists() else None
 
     def submissions(self, slug: str) -> list[dict[str, Any]]:
         subs = self._call(self.api.competition_submissions, slug, page_size=100) or []

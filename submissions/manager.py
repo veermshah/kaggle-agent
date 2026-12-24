@@ -3,6 +3,9 @@
 Daily usage is counted per UTC day (Kaggle's reset) from both our records and, for real competitions, the
 submissions Kaggle reports, so submissions made by hand on the website also count against the budget.
 
+A candidate is an experiment: a model trained here, a solver's file with its exact score (submissions/solvers.py), or
+a notebook that ran on Kaggle (submissions/notebooks.py). All of them pass the same gates.
+
 An upload can fail after Kaggle has accepted the file. Such a submission is `uncertain`: it counts as sent (budget,
 best submitted score, duplicates) until Kaggle's own list, searched for our [ka:N] tag, settles it.
 """
@@ -11,7 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
+import shutil
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -20,13 +26,15 @@ from scipy.stats import rankdata
 
 from competitions.kaggle_client import KaggleClient, KaggleError, NotSubmittedError
 from competitions.onboarding import client_for
-from core.compliance import submission_violations
+from core.compliance import spec_violations, submission_violations
 from core.settings import load_settings
 from core.workspace import Workspace
 from evaluation.metrics import Metric
 from submissions.builder import SubmissionError, build_submission, validate_submission
+from submissions.notebooks import privacy_problem, validate_output
 from submissions.policy import autosubmit_settings, pacing_hold, parse_utc, worth_submitting
-from tracking.db import Tracker, utcnow
+from submissions.solvers import run_verifier
+from tracking.db import EXTERNAL_KINDS, Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.submissions")
 
@@ -133,35 +141,74 @@ class SubmissionManager:
                         return {"submission_id": prev["id"], "reason": "identical ranking, so the same AUC"}
         return None
 
+    # Candidates that were not trained here
+    def _external_file(self, exp: dict[str, Any], path: Path) -> str:
+        """Copy the file of a solver result or notebook run to `path` and check it once more. Returns its hash."""
+        spec = exp["spec"]
+        shutil.copyfile(self.ws.experiment_dir(exp["id"]) / spec["file"], path)
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        if sha != spec["sha256"]:
+            raise SubmissionError(f"The file of experiment {exp['id']} changed after it was checked")
+        if exp["kind"] == "solver":
+            score = run_verifier(self.ws, path)
+            if not math.isclose(score, exp["cv_score"], rel_tol=1e-9, abs_tol=1e-9):
+                raise SubmissionError(f"The verifier now scores this file {score}, not {exp['cv_score']}; register it again")
+        else:
+            errors = validate_output(self.ws, self.config, path)
+            if errors:
+                raise SubmissionError("Submission failed validation: " + "; ".join(errors))
+        return sha
+
+    def _external_duplicate(self, exp: dict[str, Any], sha: str) -> dict | None:
+        """Notebooks are compared by code and settings: their output covers only the few test rows that are visible,
+        on which two different models can agree."""
+        for prev in self.tracker.list_submissions(self.ws.slug, ("pending_approval",) + USED_STATUSES):
+            if exp["kind"] == "solver" and prev["file_sha256"] == sha:
+                return {"submission_id": prev["id"], "reason": "identical file"}
+            other = self.tracker.get_experiment(prev["experiment_id"]) if prev["experiment_id"] else None
+            if exp["kind"] == "notebook" and other and other["spec"].get("work") == exp["spec"]["work"]:
+                return {"submission_id": prev["id"], "reason": "the same notebook"}
+        return None
+
     # Workflow
     def prepare(self, exp_id: int, message: str = "", force: bool = False, autonomous: bool = False) -> dict[str, Any]:
         exp = self.tracker.get_experiment(exp_id)
         if not exp or exp["competition_id"] != self.ws.slug or exp["status"] != "succeeded":
             raise SubmissionError(f"Experiment {exp_id} is not a succeeded experiment of {self.ws.slug}")
-        exp_dir = self.ws.experiment_dir(exp_id)
-        pred = np.load(exp_dir / "test.npy")
-        threshold = json.loads((exp_dir / "result.json").read_text()).get("threshold", 0.5)
-        df = build_submission(self.ws, self.config, pred, threshold)
-        errors = validate_submission(df, self.ws, self.config)
-        if errors:
-            raise SubmissionError("Submission failed validation: " + "; ".join(errors))
+        external = exp["kind"] in EXTERNAL_KINDS
         self.ws.submissions_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-        path = self.ws.submissions_dir / f"sub_exp{exp_id:05d}_{stamp}.csv"
-        df.to_csv(path, index=False)
-        sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        dup = self._near_duplicate(df, sha)
+        suffix = Path(exp["spec"]["file"]).suffix if external else ".csv"
+        path = self.ws.submissions_dir / f"sub_exp{exp_id:05d}_{stamp}{suffix}"
+        if external:
+            try:
+                sha = self._external_file(exp, path)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            rows, dup = None, self._external_duplicate(exp, sha)
+        else:
+            exp_dir = self.ws.experiment_dir(exp_id)
+            pred = np.load(exp_dir / "test.npy")
+            threshold = json.loads((exp_dir / "result.json").read_text()).get("threshold", 0.5)
+            df = build_submission(self.ws, self.config, pred, threshold)
+            errors = validate_submission(df, self.ws, self.config)
+            if errors:
+                raise SubmissionError("Submission failed validation: " + "; ".join(errors))
+            df.to_csv(path, index=False)
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            rows, dup = len(df), self._near_duplicate(df, sha)
         if dup and not force:
             path.unlink()
             raise SubmissionError(f"Nearly identical to submission {dup['submission_id']} ({dup['reason']}); "
                                   "not queued. Use --force to override.")
         cv = exp["cv_score"]
-        text = message or f"exp {exp_id} {exp['model_family']} cv={cv:.6f}"
+        text = message or f"exp {exp_id} {exp['model_family']}" + ("" if cv is None else f" cv={cv:.6f}")
         sub_id = self.tracker.create_submission(
             self.ws.slug, experiment_id=exp_id, file_path=str(path), file_sha256=sha, status="pending_approval",
             message=text, cv_score=cv, autonomous=int(autonomous))
         self.tracker.log_event(self.ws.slug, "submission_prepared", f"submission {sub_id} from exp {exp_id}")
-        return {"submission_id": sub_id, "file": str(path), "rows": len(df), "status": "pending_approval",
+        return {"submission_id": sub_id, "file": str(path), "rows": rows, "status": "pending_approval",
                 "cv_score": cv, "message": text,
                 "next_step": f"python main.py submit approve --id {sub_id}  (or: submit reject --id {sub_id})"}
 
@@ -171,7 +218,13 @@ class SubmissionManager:
             raise SubmissionError(f"Submission {sub_id} not found for {self.ws.slug}")
         if sub["status"] != "pending_approval":
             raise SubmissionError(f"Submission {sub_id} is {sub['status']}, not pending approval")
-        problems = submission_violations(self.config, autonomous)
+        exp = self.tracker.get_experiment(sub["experiment_id"]) if sub["experiment_id"] else None
+        notebook = exp["spec"] if exp and exp["kind"] == "notebook" else None
+        problems = submission_violations(self.config, autonomous, notebook=notebook is not None)
+        if notebook:
+            problems += spec_violations(notebook, self.config)
+            if not problems and (problem := privacy_problem(self.client, notebook["kernel"])):
+                problems.append(problem)
         if problems:
             raise SubmissionError("Submission not allowed: " + "; ".join(problems))
         remote = self._remote()
@@ -187,8 +240,13 @@ class SubmissionManager:
         if not self.tracker.claim_submission(sub_id, lambda rows: self._used_today(rows, remote)[0] < usage["limit"],
                                              approved_by=approver, submitted_at=utcnow()):
             raise SubmissionError(f"Submission {sub_id} was taken, or the last slot of today used, by another process")
+        text = f"{sub['message']} {_tag(sub_id)}"
         try:
-            resp = self.client.submit(self.ws.slug, sub["file_path"], f"{sub['message']} {_tag(sub_id)}")
+            if notebook:
+                resp = self.client.submit_notebook(self.ws.slug, notebook["kernel"], notebook["kernel_version"],
+                                                   notebook["file"], text)
+            else:
+                resp = self.client.submit(self.ws.slug, sub["file_path"], text)
         except NotSubmittedError as exc:
             self.tracker.update_submission(sub_id, status="error", error=str(exc))
             self.tracker.log_event(self.ws.slug, "submission_error", f"submission {sub_id}: {exc}")
@@ -245,16 +303,25 @@ class SubmissionManager:
         return updates
 
     # Autonomous mode
-    def autosubmit_candidates(self, metric: Metric) -> list[dict[str, Any]]:
+    def _eligible(self, exp: dict[str, Any]) -> bool:
+        """A code competition takes only notebooks, one scored exactly only solver results, any other only models."""
+        if self.config["rules"].get("code_competition"):
+            return exp["kind"] == "notebook"
+        if self.config.get("external"):
+            return exp["kind"] == "solver"
+        return exp["kind"] not in EXTERNAL_KINDS
+
+    def autosubmit_candidates(self, metric: Metric, sent_elsewhere: list[float] = ()) -> list[dict[str, Any]]:
         """Experiments that beat the best submitted CV and were never submitted, best first. Uses local CV only,
-        never the holdout or the public score, and only scores from the current validation folds."""
+        never the holdout or the public score, and only scores from the current validation folds. (An exactly scored
+        competition is the exception: there Kaggle's score of a file sent by hand is on the same scale.)"""
         version = self.ws.load_validation()["version"]
         exps = [e for e in self.tracker.list_experiments(self.ws.slug, "succeeded", version)
-                if e["cv_score"] is not None]
+                if e["cv_score"] is not None and self._eligible(e)]
         ids = {e["id"] for e in exps}
         subs = self.tracker.list_submissions(self.ws.slug)
         submitted = [s["cv_score"] for s in subs if s["status"] in USED_STATUSES and s["cv_score"] is not None
-                     and (s["experiment_id"] is None or s["experiment_id"] in ids)]
+                     and (s["experiment_id"] is None or s["experiment_id"] in ids)] + list(sent_elsewhere)
         best = (max(submitted) if metric.greater_is_better else min(submitted)) if submitted else None
         # Closed to autosubmit: already sent, rejected by the user, or waiting for the user's own decision.
         closed = {s["experiment_id"] for s in subs if s["status"] in USED_STATUSES + ("rejected",)
@@ -266,6 +333,20 @@ class SubmissionManager:
         out = [e for e in exps if e["id"] not in closed
                and worth_submitting(metric, self.config, e["cv_score"], best)]
         return sorted(out, key=lambda e: e["cv_score"], reverse=metric.greater_is_better)
+
+    def _exact_check(self) -> tuple[str | None, list[float]]:
+        """For an exactly scored competition: (reason to hold, Kaggle's scores of files that are not ours)."""
+        remote = self._remote()
+        if remote is None:
+            return "Kaggle's submission list is unavailable", []
+        subs = self.tracker.list_submissions(self.ws.slug)
+        scored = [s for s in subs if s["status"] == "scored" and None not in (s["public_score"], s["cv_score"])]
+        if scored and not math.isclose(scored[-1]["public_score"], scored[-1]["cv_score"], rel_tol=1e-4, abs_tol=1e-4):
+            last = scored[-1]
+            return (f"Kaggle disagrees with the verifier: {last['public_score']} instead of {last['cv_score']} for "
+                    f"submission {last['id']}; only you can submit until they agree"), []
+        ours = [m["ref"] for s in subs if (m := _match(s, remote))]
+        return None, [r["public_score"] for r in remote if r.get("public_score") is not None and r["ref"] not in ours]
 
     def _hold_reason(self, now: datetime) -> str | None:
         usage = self.usage_today(autonomous=True)
@@ -280,12 +361,16 @@ class SubmissionManager:
         """Submit the best unsubmitted model if this competition is explicitly authorized for it and the pacing
         allows it now. The daemon calls this periodically, so a model that had to wait for a slot goes out
         later. Returns None when there is nothing to do, {"waiting": ...} when a better model has to wait."""
-        if submission_violations(self.config, autonomous=True):
+        code_competition = bool(self.config["rules"].get("code_competition"))
+        if submission_violations(self.config, autonomous=True, notebook=code_competition):
             return None
-        candidates = self.autosubmit_candidates(metric)
+        candidates, hold = self.autosubmit_candidates(metric), None
+        if candidates and (self.config.get("external") or {}).get("kind") == "exact":
+            hold, elsewhere = self._exact_check()
+            candidates = self.autosubmit_candidates(metric, elsewhere)
         if not candidates:
             return None
-        hold = self._hold_reason(now or datetime.now(timezone.utc))
+        hold = hold or self._hold_reason(now or datetime.now(timezone.utc))
         if hold:
             return {"waiting": hold, "experiment_id": candidates[0]["id"], "cv_score": candidates[0]["cv_score"]}
         refused = None

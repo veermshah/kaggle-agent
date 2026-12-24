@@ -106,7 +106,7 @@ else:
                        "submitted_at"]], width="stretch", hide_index=True)
     pending = subs[subs["status"] == "pending_approval"]
     for _, s in pending.iterrows():
-        with st.expander(f"Pending submission {int(s['id'])} (exp {int(s['experiment_id'])}, CV {s['cv_score']:.6f})"):
+        with st.expander(f"Pending submission {int(s['id'])} (exp {int(s['experiment_id'])}, CV {s['cv_score']})"):
             st.write(s["file_path"])
             confirm = st.text_input("Type the submission id to confirm", key=f"confirm{s['id']}")
             a, r = st.columns(2)

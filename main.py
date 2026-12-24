@@ -44,7 +44,13 @@ def _load_json_arg(value: str) -> Any:
 @command("start")
 def cmd_start(args):
     from competitions.kaggle_client import make_client
-    from competitions.onboarding import onboard
+    from competitions.onboarding import onboard, onboard_external
+    if args.kind != "tabular":
+        return onboard_external(args.competition, make_client(args.data_dir), _tracker(), kind=args.kind,
+                                direction=args.direction, metric=args.metric, verifier=args.verifier,
+                                data_dir=args.data_dir, redownload=args.redownload)
+    if args.direction or args.verifier:
+        raise UserError("--direction and --verifier belong to --kind exact or --kind notebook")
     return onboard(args.competition, make_client(args.data_dir), _tracker(), data_dir=args.data_dir,
                    force=args.force_validation, metric=args.metric, redownload=args.redownload)
 
@@ -108,6 +114,11 @@ def cmd_status(args):
                                                        "code_competition")},
         "autosubmit": config.get("autosubmit"),
     }
+    if config.get("external"):
+        out["kind"] = config["external"]["kind"]
+    if config["rules"].get("code_competition"):
+        from submissions.notebooks import list_notebooks
+        out["notebooks"] = list_notebooks(ws)
     if args.with_submissions:
         out["submission_usage"] = SubmissionManager(ws, tracker).usage_today()
     return out
@@ -348,6 +359,9 @@ def cmd_ensemble(args):
 @command("loop")
 def cmd_loop(args):
     ws, tracker = _ws(args), _tracker()
+    if not args.no_propose and ws.load_config().get("external"):
+        raise UserError("Nothing is trained for this competition. `loop --no-propose --keep-alive` runs the "
+                        "authorized autosubmit checks for registered candidates.")
     return _run_scheduler(ws, tracker, propose=not args.no_propose, max_hours=args.max_hours,
                           max_experiments=args.max_experiments, stop_when_idle=not args.keep_alive)
 
@@ -407,10 +421,14 @@ def _confirm_interactively(sub: dict, user_confirmed: bool = False) -> None:
         raise UserError("Submission approval requires an interactive terminal (a human). Run this command "
                         "yourself in a terminal, or approve from the dashboard. In a Claude Code cloud session, "
                         "approve in the chat (see CLAUDE.md).")
-    print(f"About to submit {sub['file_path']} (CV {sub['cv_score']}) to Kaggle.", file=sys.stderr)
-    answer = input(f"Type the submission id ({sub['id']}) to confirm: ").strip()
-    if answer != str(sub["id"]):
-        raise UserError("Confirmation did not match; nothing submitted")
+    _type_to_confirm(f"About to submit {sub['file_path']} (CV {sub['cv_score']}) to Kaggle.", "submission id",
+                     str(sub["id"]))
+
+
+def _type_to_confirm(what: str, label: str, expected: str) -> None:
+    print(what, file=sys.stderr)
+    if input(f"Type the {label} ({expected}) to confirm: ").strip() != expected:
+        raise UserError("Confirmation did not match; nothing sent")
 
 
 @command("submit")
@@ -439,6 +457,48 @@ def cmd_submit(args):
     if args.action == "reject":
         return mgr.reject(args.id, args.message or "")
     raise UserError(f"Unknown submit action {args.action}")
+
+
+@command("solver")
+def cmd_solver(args):
+    """Register a solver's submission file; the competition's verifier scores it (submissions/solvers.py)."""
+    from submissions.solvers import register_result
+    return register_result(_ws(args), _tracker(), Path(args.file), solver=args.name, note=args.note or "")
+
+
+@command("notebook")
+def cmd_notebook(args):
+    """Notebooks for code competitions (submissions/notebooks.py)."""
+    from competitions import onboarding
+    from submissions import notebooks as nb
+    ws, tracker = _ws(args), _tracker()
+    if args.action == "list":
+        return nb.list_notebooks(ws)
+    if not args.name:
+        raise UserError(f"notebook {args.action} needs --name")
+    client = onboarding.client_for(ws.load_config())
+    if client.simulated:
+        raise UserError("A simulated competition cannot run notebooks")
+    if args.action == "build":
+        if not args.script:
+            raise UserError("notebook build needs --script")
+        return nb.build(ws, tracker, client, args.name, Path(args.script), output=args.output, gpu=args.gpu,
+                        datasets=args.dataset, models=args.model, kernels=args.kernel, requires=args.requires,
+                        exp_id=args.exp_id, cv_score=args.cv_score, note=args.note or "")
+    if args.action == "push":
+        if not args.autonomous:
+            if not sys.stdin.isatty():
+                raise UserError("Pushing uploads your code to Kaggle, so it requires an interactive terminal (a human), "
+                                "or --autonomous where `autosubmit enable` has authorized this competition.")
+            _type_to_confirm(f"About to upload notebook {args.name} to Kaggle as a private notebook and run it.",
+                             "notebook name", args.name)
+        return nb.push(ws, tracker, client, args.name, approver="autonomous" if args.autonomous else "user",
+                       autonomous=args.autonomous)
+    import time
+    deadline = time.time() + 60 * args.minutes
+    while (state := nb.check(ws, tracker, client, args.name))["status"] == "running" and time.time() < deadline:
+        time.sleep(max(0.0, min(60.0, deadline - time.time())))
+    return state
 
 
 # Custom features
@@ -610,6 +670,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--metric", help="override the evaluation metric")
     sp.add_argument("--force-validation", action="store_true", help="regenerate folds (new validation version)")
     sp.add_argument("--redownload", action="store_true")
+    sp.add_argument("--kind", choices=["tabular", "exact", "notebook"], default="tabular",
+                    help="exact: an external solver, scored by --verifier; notebook: a code competition without training here")
+    sp.add_argument("--direction", choices=["maximize", "minimize"], help="exact / notebook: which scores win")
+    sp.add_argument("--verifier", help="exact: MODULE:FUNCTION or a command with {file} (see submissions/solvers.py)")
 
     sp = sub.add_parser("mock", help="generate a synthetic competition for offline testing")
     sp.add_argument("action", choices=["create"])
@@ -720,6 +784,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--user-confirmed", action="store_true",
                     help="cloud sessions only: the human approved this submission in the chat")
 
+    sp = add("solver", "register a solver's submission file with its exact score")
+    sp.add_argument("action", choices=["register"])
+    sp.add_argument("--file", required=True)
+    sp.add_argument("--name", required=True, help="which solver made it, e.g. the folder name in solvers/")
+    sp.add_argument("--note")
+
+    sp = add("notebook", "private Kaggle notebooks for code competitions")
+    sp.add_argument("action", choices=["build", "push", "wait", "list"])
+    sp.add_argument("--name", help="lowercase words with dashes; also the notebook's name on Kaggle")
+    sp.add_argument("--script", help="the .py or .ipynb file to run")
+    sp.add_argument("--output", help="file the notebook writes (default: submission.<type of the sample submission>)")
+    sp.add_argument("--gpu", action="store_true")
+    sp.add_argument("--dataset", nargs="*", default=[], metavar="OWNER/NAME")
+    sp.add_argument("--model", nargs="*", default=[], metavar="OWNER/MODEL/FRAMEWORK/VARIATION/VERSION")
+    sp.add_argument("--kernel", nargs="*", default=[], metavar="OWNER/NAME", help="notebooks whose output it reads")
+    sp.add_argument("--requires", nargs="*", default=[], choices=["external_data", "pretrained_models"],
+                    help="declare what your own datasets contain; other people's sources are detected")
+    sp.add_argument("--exp-id", type=int, help="take the local CV from this experiment")
+    sp.add_argument("--cv-score", type=float, help="local CV measured elsewhere; without one autosubmit skips it")
+    sp.add_argument("--note")
+    sp.add_argument("--autonomous", action="store_true", help="push: use the autosubmit authorization")
+    sp.add_argument("--minutes", type=float, default=60, help="wait: give up waiting after this long")
+
     sp = add("features", "feature recipes and approval of custom feature code")
     sp.add_argument("action", choices=["list", "approve", "auto-approve", "test"])
     sp.add_argument("--name")
@@ -774,7 +861,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("submit", "approve"), ("rules", "set"),
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
-                   ("research", None), ("sandbox-exec", None), ("original", "add"), ("publish", None)}
+                   ("research", None), ("sandbox-exec", None), ("original", "add"), ("publish", None),
+                   ("notebook", None)}
 
 
 def _agent_forbidden(args) -> bool:

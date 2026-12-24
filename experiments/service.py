@@ -21,7 +21,7 @@ from experiments.custom_code import CustomCodeError, declared_requirements
 from experiments.encoding import base_column, known_part
 from experiments.spec import SpecError, fingerprint, normalize_spec, resolve_resource
 from models.neural import TORCH_FAMILIES
-from tracking.db import Tracker, utcnow
+from tracking.db import EXTERNAL_KINDS, Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.service")
 
@@ -42,7 +42,7 @@ def auto_members(tracker: Tracker, ws: Workspace, top_k: int) -> list[int]:
     from experiments.ensemble import diverse_order
     maximize = ws.load_config()["direction"] == "maximize"
     rows = [e for e in tracker.list_experiments(ws.slug, "succeeded", _validation_version(ws))
-            if e["kind"] != "ensemble" and e["cv_score"] is not None]
+            if e["kind"] not in ("ensemble", *EXTERNAL_KINDS) and e["cv_score"] is not None]
     strongest = sorted(rows, key=lambda e: e["cv_score"], reverse=maximize)[:top_k]
     pool = {e["id"] for e in diverse_order(rows, maximize)[: top_k * 2]} | {e["id"] for e in strongest}
     # Neural nets make different errors from GBDTs, so the best of each joins even when it scores lower.

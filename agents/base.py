@@ -14,7 +14,7 @@ import numpy as np
 from core.settings import load_settings
 from core.workspace import Workspace
 from evaluation.metrics import Metric, get_metric
-from tracking.db import Tracker
+from tracking.db import EXTERNAL_KINDS, Tracker
 
 
 @dataclass
@@ -96,9 +96,13 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
 
     config, profile = ws.load_config(), ws.load_profile()
     validation = ws.load_validation()
+    if config.get("external"):
+        raise RuntimeError(f"{ws.slug} is scored outside the training loop; its candidates come from "
+                           "`solver register` or `notebook build`")
     metric = get_metric(config["metric"])
     loop = loop_settings(config)
-    rows = tracker.list_experiments(ws.slug, validation_version=validation["version"])
+    rows = [e for e in tracker.list_experiments(ws.slug, validation_version=validation["version"])
+            if e["kind"] not in EXTERNAL_KINDS]
     best_so_far, best_row = None, None
     experiments = []
     for e in sorted(rows, key=lambda r: (r["finished_at"] or "9999", r["id"])):

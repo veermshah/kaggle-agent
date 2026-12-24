@@ -22,7 +22,7 @@ from core.proc import PidLock, kill_tree, spawn_worker
 from core.resources import disk_free_gb
 from core.settings import load_settings, workspaces_root
 from core.workspace import Workspace
-from evaluation.metrics import get_metric
+from evaluation.metrics import metric_for
 from experiments.service import ExperimentError, queue_experiment, recover_stale
 from submissions.policy import autosubmit_settings
 from tracking.db import Tracker, utcnow
@@ -102,7 +102,7 @@ class Scheduler:
         self.slots = {"gpu": int(res["gpu_slots"]), "cpu": int(res["cpu_slots"])}
         self.default_max_seconds = float(res["max_experiment_seconds"])
         self.min_free_gb = float(res["min_free_disk_gb"])
-        self.metric = get_metric(self.config["metric"])
+        self.metric = metric_for(self.config)
         self.running: dict[int, Running] = {}
         self.dispatched = 0
         self.started = time.time()

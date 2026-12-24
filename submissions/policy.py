@@ -21,6 +21,8 @@ def required_gain(config: dict[str, Any], best_submitted: float) -> float:
     own = (config.get("autosubmit") or {}).get("min_improvement")
     if own is not None:
         return float(own)
+    if (config.get("external") or {}).get("kind") == "exact":
+        return 1e-9 * max(1.0, abs(best_submitted))     # an exact score has no noise: only rounding is ignored
     return float(load_settings()["autosubmit"]["min_improvement"]) * max(1.0, abs(best_submitted))
 
 
