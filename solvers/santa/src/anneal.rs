@@ -296,7 +296,12 @@ mod tests {
     fn bookkeeping_survives_random_moves() {
         let p = puzzle();
         let v = construct(&p, 0.0, 0.0, &mut Rng::new(1));
-        let mut a = Anneal::new(&p, &v, 3);
+        for seed in 0..4 {
+            random_moves(&p, &v, seed);
+        }
+    }
+    fn random_moves(p: &Puzzle, v: &[u64], seed: u64) {
+        let mut a = Anneal::new(p, v, seed);
         a.s.check().unwrap();
         for i in 0..20_000 {
             let spares = [3.0, 0.3][i / 2000 % 2];
@@ -305,7 +310,7 @@ mod tests {
             } else {
                 a.event(spares);
             }
-            if i % 100 == 0 {
+            if i % 20 == 0 {
                 let w = a.s.pairs.cand[a.rng.below(a.s.pairs.cand.len().max(1))];
                 a.s.spares();
                 if a.s.look(w) == NONE && w != 1 {
