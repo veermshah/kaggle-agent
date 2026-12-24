@@ -411,6 +411,16 @@ heartbeat to the DB, and release VRAM by exiting. The vision adapter uses bf16 a
 `cleanup --yes` deletes model binaries outside the top N (predictions are kept). Disk headroom is checked
 before each dispatch.
 
+### Borrowing a second machine
+
+`scripts/spark_guard.py` runs a long job on a Linux machine that is also used for other things (a DGX Spark, say) and
+gives way to them. The job has the lowest CPU priority, pauses while another program computes on the GPU, and is asked
+to end if memory runs short, so it must be able to continue from a checkpoint. Copy the file over and start it with:
+
+```sh
+nohup setsid python3 spark_guard.py --log run.log -- python train.py > /dev/null 2>&1 &    # add --cpu-only for solvers
+```
+
 ## Defaults (config/defaults.yaml; override in config/local.yaml or competition.yaml `loop:`)
 
 | setting | default | why |
