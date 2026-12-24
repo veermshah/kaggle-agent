@@ -1,0 +1,30 @@
+# Novartis - Breast Cancer Progression Prediction
+
+Ranks patients by progression risk from their first 99 days. The score is the mean of Harrell's C inside the trial
+(`STUDYTYPE` 1) and inside the registry (`STUDYTYPE` 2). Only registry patients have labels.
+
+| File | What it does |
+|---|---|
+| `features.py` | one row per patient from all nine tables |
+| `models.py` | C-index, ridge Cox and pair rankers (linear or degree-2 kernel), boosted Cox/AFT, forests, yearly horizons |
+| `pipeline.py` | the blend and the submission |
+| `evaluate.py` | repeated event-stratified folds, paired comparisons, trial stress test |
+| `kaggle_notebook.py` | generated: everything needed on Kaggle in one file |
+
+```sh
+python -m solvers.novartis.evaluate --data DATA_DIR --repeats 5     # DATA_DIR holds train.csv and test.csv
+python -m solvers.novartis.pipeline --data DATA_DIR --out submission.csv
+python -m solvers.novartis.build_notebook                           # after editing features, models or pipeline
+```
+
+On Kaggle: paste `kaggle_notebook.py` into one cell of a CPU notebook with internet off and only the competition data
+attached. It finds the data by itself and takes well under a minute.
+
+## Limits to keep in mind
+
+- Masked columns stay numbered codes. The hosts said not to work out their meaning (rule C.13.c), so no single masked
+  code gets a name, a hand-made interaction or a fixed direction. Several public notebooks do not hold to this.
+- No external data and no pretrained model is used. TabPFN v2 was tried and did not add a measurable gain.
+- The stress test imitates how a trial might record patients differently. It does not measure trial performance.
+- The standard error of the score is about 0.023 on the public split and 0.017 on the private one, so a single
+  leaderboard step of 0.01 says little. Compare models with `evaluate.compare`, on the same patients.
