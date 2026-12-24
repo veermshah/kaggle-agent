@@ -29,7 +29,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { seconds: 10.0, hot: 1.0, cold: 0.01, rebuild: 0.5, shrink: 0.03, keep: 200, trace: false }
+        Params { seconds: 10.0, hot: 3.0, cold: 0.01, rebuild: 0.6, shrink: 0.03, keep: 200, trace: false }
     }
 }
 

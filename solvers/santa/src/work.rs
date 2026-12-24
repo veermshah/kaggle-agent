@@ -120,6 +120,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     let run = store.running(&p.id).unwrap_or_else(|| {
         let kind = match (plan.kind.as_str(), &best) {
             (_, None) => "fresh",
+            (_, Some(b)) if b.len() > MOST_VALUES => "fresh", // only the plain program so far
             ("mix", _) if plan.others.is_empty() => ["fresh", "reheat"][round % 2],
             ("mix", _) => ["cross", "fresh", "cross", "reheat"][round % 4],
             (k, _) => k,
@@ -143,7 +144,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
     a.choosy = plan.choosy;
-    let hot = plan.hot.unwrap_or(if run.kind == "fresh" { 1.0 } else { 0.3 });
+    let hot = plan.hot.unwrap_or(if run.kind == "fresh" { 3.0 } else { 0.3 });
     let q = Params { seconds: run.seconds, hot, ..plan.params.clone() };
     let mut offered = usize::MAX;
     let finished = a.cool(&q, run.done, &mut |a, done| {
