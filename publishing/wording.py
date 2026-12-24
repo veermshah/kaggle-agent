@@ -9,6 +9,7 @@ FAMILY_LABELS = {
     "extratrees": "Extra trees", "ensemble": "Ensemble", "realmlp": "RealMLP neural net", "tabm": "TabM neural net",
     "gentf": "GenTF generative transformer",
     "glmboost": "GLMBoost", "tabicl": "TabICL", "tabpfn": "TabPFN",
+    "solver": "Solver", "notebook": "Kaggle notebook",
 }
 
 # name -> (label, explanation)
@@ -59,7 +60,9 @@ def model_label(key: str) -> str:
 def in_sentence(key: str) -> str:
     """'LightGBM', 'a linear model', 'an ensemble': the label as it reads mid-sentence."""
     label = model_label(key)
-    if key in ("linear", "rf", "ensemble", "other"):
+    if key == "notebook":
+        return "a Kaggle notebook"
+    if key in ("linear", "rf", "ensemble", "solver", "other"):
         label = label.lower()
         return ("an " if label[0] in "aeiou" else "a ") + label
     return "an extra trees model" if key == "extratrees" else label
@@ -72,7 +75,7 @@ def _bare(key: str) -> str:
 
 def with_article(key: str) -> str:
     """'a CatBoost model', 'an XGBoost model', 'a linear model'."""
-    if key in ("linear", "rf", "extratrees", "ensemble", "other"):
+    if key in ("linear", "rf", "extratrees", "ensemble", "solver", "notebook", "other"):
         return in_sentence(key)
     if key in ("realmlp", "tabm", "gentf"):
         return f"a {model_label(key)}"
@@ -102,6 +105,10 @@ def describe(kind: str, key: str, status: str, *, n_features: int = 0, bagged: b
             "succeeded": "Blended several models into one.",
             "timeout": "Stopped blending models because it was taking too long.",
         }.get(status, "Tried to blend several models into one, but the run did not finish.")
+    if kind == "solver":
+        return "Found a solution and worked out its exact score."
+    if kind == "notebook":
+        return "Ran a private notebook on Kaggle and checked what it wrote."
     extras = f" with {n_features} extra feature set{'s' if n_features != 1 else ''}" if n_features else ""
     if kind == "tune":
         what = f"better {_bare(key)} settings{extras}"

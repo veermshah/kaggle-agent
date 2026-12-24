@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     competition_id TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
-    kind TEXT NOT NULL,                 -- train | tune | ensemble
+    kind TEXT NOT NULL,                 -- train | tune | ensemble | solver | notebook
     status TEXT NOT NULL,               -- queued | running | succeeded | failed | timeout | cancelled | blocked
     hypothesis TEXT NOT NULL,
     arm TEXT,                           -- research arm (strategy bookkeeping)
@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS events (
 );
 """
 
+# Experiments that were not trained here: a solver's file with its exact score, or a notebook that ran on Kaggle.
+EXTERNAL_KINDS = ("solver", "notebook")
 TERMINAL = ("succeeded", "failed", "timeout", "cancelled", "blocked")
 JSON_FIELDS = ("spec_json", "params_json", "fold_scores_json", "data_json")
 

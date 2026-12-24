@@ -18,6 +18,10 @@ error text, file paths, PIDs, usernames, tokens. A hypothesis (`note`) is includ
 deadline has passed**, and only if it passes a path/secret scrub. `text` and `plain` are generated from
 templates, never copied from logs. The holdout score is never published (it is hidden from selection by design).
 
+Competitions that are not trained here (an exact solver, or a private notebook) use the same shape: `task` may be null,
+`best_cv` is the exact or local score or null, and their results appear as `"kind": "train"` with the model label "Solver" or
+"Kaggle notebook". Their notes are never published, not even after the deadline.
+
 ## Shape (v1)
 
 All times are ISO-8601 UTC. `null` means unknown. The site treats a snapshot older than 3 minutes as offline.
@@ -49,7 +53,7 @@ All times are ISO-8601 UTC. `null` means unknown. The site treats a snapshot old
     "url": "https://www.kaggle.com/competitions/playground-series-s6e12",
     "status": "live",                          // live (ranked, open) | practice (no end date) | finished
     "deadline": "2026-12-31T23:59:00+00:00",
-    "task": "binary",                          // binary | multiclass | regression
+    "task": "binary",                          // binary | multiclass | regression, or null for any other kind of task
     "metric": {"name": "roc_auc", "label": "ROC AUC", "direction": "maximize",
                "explain": "How often the model ranks a true case above a false one. 0.5 is guessing, 1.0 is perfect."},
     "best_cv": 0.84012, "best_public": 0.84170, "best_private": null,

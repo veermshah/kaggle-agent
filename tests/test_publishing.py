@@ -507,3 +507,34 @@ def test_research_agents_may_not_publish(home, monkeypatch):
     monkeypatch.setenv("KAGGLE_AGENT_ROLE", "agent")
     code, out = main.run(["publish", "--dry-run"])
     assert code == 1 and "reserved for the human" in out["error"]
+
+
+# Competitions scored outside the training loop
+
+SITE_TASKS, SITE_KINDS = {"binary", "multiclass", "regression", None}, {"train", "tune", "ensemble"}   # site/lib/snapshot.ts
+
+
+@pytest.mark.parametrize("kind", ["exact", "notebook"])
+def test_external_competitions_publish_scores_and_nothing_else(add_comp, add_exp, tracker, snap, kind):
+    ws = add_comp(task_type=None, metric=None if kind == "exact" else "SENTINEL_METRIC", direction="minimize",
+                  target=None, id_column=None, features={}, external={"kind": kind, "verifier": "SENTINEL.verify:verify"})
+    ws.validation_path.write_text(json.dumps({"version": "v2", "strategy": kind, "n_splits": None}))
+    assert snap()["competitions"][0]["best_cv"] is None                          # no candidate yet
+    family = "solver" if kind == "exact" else "notebook"
+    spec = {"kind": family, "model": family, "solver": "SENTINEL_SOLVER", "kernel": "SENTINEL_USER/SENTINEL_NAME",
+            "file": "SENTINEL.csv", "work": "SENTINEL_WORK", "sha256": "SENTINEL_SHA"}
+    good = add_exp(spec=spec, hypothesis="Swap two pieces and keep the better one", arm="SENTINEL_ARM", cv_score=71234.5)
+    add_exp(spec=spec, hypothesis="Swap two pieces", cv_score=None)             # a notebook without a local score
+    tracker.create_submission(SLUG, experiment_id=good, file_path="SENTINEL.csv", status="submitted", cv_score=71234.5,
+                              message="SENTINEL_MESSAGE", submitted_at=at(-5), autonomous=1)
+    tracker.create_submission(SLUG, experiment_id=good, file_path="x", status="submitted", cv_score=None, submitted_at=at(-4))
+    tracker.log_event(SLUG, "notebook_pushed", "SENTINEL_EVENT")
+    after = datetime(2027, 1, 1, tzinfo=timezone.utc).timestamp()
+    for doc in (snap(), snap(now=after)):
+        text = json.dumps(doc)
+        assert "SENTINEL" not in text and "Swap" not in text and "verify" not in text
+        comp = doc["competitions"][0]
+        assert comp["task"] in SITE_TASKS and comp["best_cv"] == 71234.5 and comp["submissions"] == 2
+        assert comp["metric"]["name"] == "score" and comp["metric"]["direction"] == "minimize" and comp["metric"]["label"]
+        assert {e["kind"] for e in doc["experiments"]} <= SITE_KINDS and {e["note"] for e in doc["experiments"]} == {None}
+        assert [s["cv"] for s in doc["submissions"]] == [None, 71234.5]

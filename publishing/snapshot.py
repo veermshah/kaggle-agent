@@ -25,7 +25,7 @@ from core.workspace import Workspace, WorkspaceError
 from evaluation.metrics import METRICS
 from experiments.features import RECIPES
 from publishing.wording import (describe, fmt_score, in_sentence, metric_words, model_key, model_label, with_article)
-from tracking.db import Tracker
+from tracking.db import EXTERNAL_KINDS, Tracker
 
 log = logging.getLogger("kaggle_agent.publish")
 
@@ -33,6 +33,7 @@ MAX_EXPERIMENTS, MAX_SUBMISSIONS, MAX_ACTIVITY, MAX_NOTE = 200, 200, 60, 400
 STALE_HEARTBEAT = 600.0      # same limit the scheduler uses to call a worker hung
 SPAWN_GRACE = 60.0           # a claimed experiment has no PID until its worker is spawned
 PRACTICE_AFTER = timedelta(days=365)   # Getting Started competitions carry a far-away placeholder deadline
+TASKS = {"binary", "multiclass", "regression"}
 STATUSES = {"queued", "running", "succeeded", "failed", "timeout"}   # cancelled and blocked are not published
 SUBMISSION_STATUSES = {"submitting": "submitted", "uncertain": "submitted", "submitted": "submitted", "scored": "scored", "error": "error"}
 NO_POSITION = {"rank": None, "teams": None, "leader_score": None}
@@ -246,13 +247,14 @@ def _competition(ws: Workspace, tracker: Tracker, config: dict[str, Any], now: d
                              "model_label": model_label(key)})
     ranked = sorted(models.values(), key=lambda m: m["best_cv"], reverse=maximize)
     position = position or NO_POSITION
-    label, explain = metric_words(config["metric"])
+    metric = config["metric"] if config["metric"] in METRICS else "score"      # never a name we do not know
+    label, explain = metric_words(metric)
     public = {
         "slug": ws.slug, "title": str(config.get("title") or ws.slug)[:200],
         "url": f"https://www.kaggle.com/competitions/{ws.slug}", "status": status,
         "deadline": None if status == "practice" else _iso(deadline),
-        "task": config["task_type"],
-        "metric": {"name": config["metric"], "label": label, "direction": config["direction"], "explain": explain},
+        "task": config["task_type"] if config["task_type"] in TASKS else None,
+        "metric": {"name": metric, "label": label, "direction": config["direction"], "explain": explain},
         "best_cv": _num(best),
         "best_public": _num(_best([_num(s["public_score"]) for s in subs], maximize)),
         "best_private": _num(_best([_num(s["private_score"]) for s in subs], maximize)),
@@ -269,10 +271,14 @@ def _competition(ws: Workspace, tracker: Tracker, config: dict[str, Any], now: d
 def _experiment(comp: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
     key, spec = model_key(e["model_family"], e["kind"]), e["spec"] or {}
     note = None
-    if comp["public"]["status"] == "finished" and not (e["arm"] or "").startswith("retry"):   # retries quote errors
+    # What a solver or notebook does is the user's own code and notes, so it stays private even afterwards.
+    # Retries quote errors.
+    if comp["public"]["status"] == "finished" and e["kind"] not in EXTERNAL_KINDS \
+            and not (e["arm"] or "").startswith("retry"):
         note = safe_note(e["hypothesis"], _private_words(comp["config"], spec, e["params"]))
     return {
-        "id": e["id"], "competition": comp["public"]["slug"], "kind": e["kind"], "model": key,
+        "id": e["id"], "competition": comp["public"]["slug"], "model": key,
+        "kind": "train" if e["kind"] in EXTERNAL_KINDS else e["kind"],     # the contract's three kinds
         "model_label": model_label(key), "status": e["status"],
         "cv": _num(e["cv_score"]) if e["status"] == "succeeded" else None,
         "new_best": e["id"] in comp["new_best"], "seconds": _num(e["train_seconds"], 1),
@@ -330,11 +336,12 @@ def _activity(comp: dict[str, Any], tracker: Tracker, joined_at: str | None) -> 
             add(e["finished_at"], "finished", _plain(comp, e) + score)
         elif status in ("failed", "timeout"):
             add(e["finished_at"], "failed", _plain(comp, e))
+    what = "a solution" if (comp["config"].get("external") or {}).get("kind") == "exact" else "predictions"
     for s in comp["subs"]:
         if s["status"] == "error":
             add(s["submitted_at"], "failed", "A submission to Kaggle did not go through.")
             continue
-        add(s["submitted_at"], "submitted", "Sent predictions to Kaggle for scoring.")
+        add(s["submitted_at"], "submitted", f"Sent {what} to Kaggle for scoring.")
         if s["status"] == "scored" and _num(s["public_score"]) is not None:
             add(s["scored_at"], "scored", f"Kaggle scored a submission: {fmt_score(s['public_score'])} on the public "
                                           "leaderboard.")
@@ -403,7 +410,8 @@ def build_snapshot(tracker: Tracker, root: Path, *, machine: dict[str, Any] | No
             log.warning("skipping %s: unreadable config (%s)", ws.slug, type(exc).__name__)
             continue
         simulated = config.get("data_source", "kaggle") != "kaggle"
-        if (simulated and not include_simulated) or config.get("metric") not in METRICS:
+        known = config.get("metric") in METRICS or config.get("external")
+        if (simulated and not include_simulated) or not known:
             continue
         position = leaderboard(ws.slug) if leaderboard and not simulated else None
         try:
