@@ -42,3 +42,6 @@ next-env.d.ts
 
 # local snapshot store
 /.data
+
+# Written by next dev
+/AGENTS.md
