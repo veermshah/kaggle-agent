@@ -534,7 +534,7 @@ fn fresh(b: &Bank, lib: &Library, n: usize, f: f64, cur: f64, end: Instant, a: &
             if Instant::now() > end || packs.len() > 40 {
                 break;
             }
-            let Some((p, m)) = stretched(b, &mut packs, k, d, cur, rng) else { continue };
+            let Some((p, m)) = stretched(b, &mut packs, k, d, cur, a.down, rng) else { continue };
             let (mut p, mut role) = settle(&p);
             if p.sq.len() > n {
                 crate::pair::thin(&mut p, &mut role, n);
@@ -608,8 +608,8 @@ fn level(sq: &[Sq], up: bool, rng: &mut Rng) -> Vec<Sq> {
 }
 
 /// A start for n = k*k + d from a packing of a neighbouring box, or None if the count does not come out.
-fn stretched(b: &Bank, packs: &mut HashMap<usize, Pack>, k: usize, d: usize, cur: f64, rng: &mut Rng) -> Option<(Pack, usize)> {
-    let up = rng.f() < 0.75;
+fn stretched(b: &Bank, packs: &mut HashMap<usize, Pack>, k: usize, d: usize, cur: f64, down: f64, rng: &mut Rng) -> Option<(Pack, usize)> {
+    let up = rng.f() >= down;
     let by = if rng.f() < 0.7 { 1 } else { 2 + rng.below(2) };
     let k1 = if up { k.checked_sub(by)? } else { k + by };
     let d1 = if up { (d + 1).checked_sub(rng.below(2 * by + 2))? } else { (d + rng.below(3)).checked_sub(1)? };
@@ -637,6 +637,8 @@ fn stretched(b: &Bank, packs: &mut HashMap<usize, Pack>, k: usize, d: usize, cur
 
 struct Setup {
     stretch: f64,
+    /// Share of stretched starts that come from a larger box, by removing a strip.
+    down: f64,
     from_next: f64,
     reach: f64,
     starts: usize,
@@ -647,7 +649,7 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
     let slice = Duration::from_secs_f64(a.get("round", 60.0));
     let allow = a.get("allow", 3.0);
     let wide = a.get("wide", 0.0);
-    let set = Setup { stretch: a.get("stretch", 0.6), from_next: a.get("next", 0.3), reach: a.get("reach", 0.02), starts: a.get("starts", 200) };
+    let set = Setup { down: a.get("down", 0.25), stretch: a.get("stretch", 0.6), from_next: a.get("next", 0.3), reach: a.get("reach", 0.02), starts: a.get("starts", 200) };
     let verbose = a.get("verbose", 0) == 1;
     let lib = Library::load(&a.text("library").map_or_else(|| Bank { dir: b.dir.clone() }, Bank::open));
     let pool = Pool { dir: b.dir.join("pool") };
