@@ -36,8 +36,10 @@ minute earlier. Only one `solve` may use a state directory at a time.
 Each round gives a puzzle more time than the last: `--base` seconds for a program of 120 instructions, more for longer
 ones, doubled every second round up to `--longest`. Rounds alternate between fresh starts and reheating the best
 program. With `--others A.csv,DIR` half of the rounds instead *cross* the best program with a distant one for the same
-puzzle: they cool from the union of both value sets. `--at-least 120` leaves out the short programs, where independent
-runs already agree on the length.
+puzzle: they cool from the union of both value sets. `--at-least 80` leaves out the short programs.
+
+Fresh starts seldom work for the long 50 and 60 bit puzzles: after 5 to 8 minutes the value set usually still needs
+more than 48 registers, and only the plain fallback program is kept.
 `--ids`, `--sample`, `--rounds` and the annealing parameters (run `santa` without arguments) are for experiments.
 
 Keep programs found by others in a separate state (`merged`), so that it stays clear what this solver found itself.
