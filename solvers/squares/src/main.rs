@@ -1,8 +1,11 @@
 //! Command line of the packer. Run without arguments for the list of commands.
 mod bank;
 mod compose;
+mod force;
 mod geom;
 mod hop;
+mod library;
+mod pair;
 mod scan;
 mod slp;
 mod strip;
@@ -22,8 +25,14 @@ const HELP: &str = "squares COMMAND --state DIR [--threads N] [--max-seconds S] 
   merge --from DIR           keep every better packing and gadget of another state
   scan [--wmax W] [--hmax H] [--per-dm N] [--resume 1]   strip constructor plus LP on every gadget shape
   compose [--donors DIR]     cut gadgets out of the packings, recombine them for every n, repeat
+  force [--n A-B] [--round S]   overlap-energy search just under the present side
   hop [--mode gadgets|puzzles] [--n A-B] [--donors DIR] [--round S]   basin hopping where it pays
+  grow [--evals N]           library of ribbons: best angle and phase per shape and surplus
+  gadgets [--target DIR] [--reach F]   LP on library ribbons that are close to being useful
+  pair [--library DIR] [--n A-B] [--reach F]   two library ribbons coupled at a joint
   polish [--n A-B]           LP polish of whole packings
+  needs --target DIR         how far each gadget is from improving that state
+  critical                   smallest gadget holding back each puzzle
   close                      dominance: drop a square, add a border
   export --csv FILE          submission file
   verify --csv FILE          certify a submission file without any state";
@@ -161,7 +170,12 @@ fn compose_cmd(b: &Bank, a: &Args, crew: &Crew) {
             if d == 0 || plan.best(k, d) >= now[n] - 1e-9 {
                 return;
             }
-            if let Some(p) = plan.build(k, d, &packs) {
+            if let Some(mut p) = plan.build(k, d, &packs) {
+                if p.min_gap() < -1e-9 {
+                    // A small gadget that keeps both corners clear cannot be pushed away from both cells
+                    // when the box is larger than it needs; the slack is there, so let the LP find it.
+                    p = slp::quench(&p, &slp::Opts { start: 0.05, stop: 1e-9, max_steps: 40, target: now[n] });
+                }
                 let dl = b.offer(n, &p, "composed");
                 if dl > 0.0 {
                     let mut g = gain.lock().unwrap();
@@ -275,11 +289,53 @@ fn main() {
             println!("{} more by dominance", close(&b));
             report(&b);
         }
+        "needs" => {
+            // How far each gadget of this state is from improving the target state.
+            let t = Bank::open(a.text("target").expect("--target DIR"));
+            let all: Vec<Pack> = donors(&[&t, &b], &crew).into_iter().map(|g| g.0).collect();
+            let (plan, now) = (Plan::new(&all), fractions(&t));
+            for (g, src) in b.gadgets() {
+                let (w, h) = (g.w as usize, g.h as usize);
+                let dm = g.sq.len() - w * h;
+                let (need, n) = plan.need(w, h, dm, g.keep, &|k, d| now.get(k * k + d).copied().unwrap_or(0.0));
+                let had = all.iter().filter(|q| q.w <= g.w && q.h <= g.h && q.sq.len() as f64 - q.w * q.h >= dm as f64);
+                let had = had.map(|q| q.f).fold(1.0, f64::min);
+                println!("{w} {h} {dm} {}{} {:.6} need {need:.6} short {:.6} n {n} public {had:.6} {src}", g.keep.0 as u8, g.keep.1 as u8, g.f, g.f - need);
+            }
+        }
+        "critical" => {
+            // The smallest gadget that holds back each puzzle.
+            let gs: Vec<Pack> = donors(&[&b], &crew).into_iter().map(|g| g.0).collect();
+            let (plan, now) = (Plan::new(&gs), fractions(&b));
+            let mut small: std::collections::BTreeMap<usize, &Pack> = Default::default();
+            for g in &gs {
+                let (w, h) = (g.w as usize, g.h as usize);
+                let d0 = g.sq.len() - w * h;
+                for n in 2..=1000 {
+                    let (k, d) = (base(n), n - base(n) * base(n));
+                    if d < d0 || w > k || h > k || (now[n] - g.f).abs() > 1e-9 {
+                        continue;
+                    }
+                    let one = |a: usize, e: usize| if a == k && e == d { now[n] } else { 0.0 };
+                    if plan.need(w, h, d0, g.keep, &one).1 == n && small.get(&n).map_or(true, |o| g.w * g.h < o.w * o.h) {
+                        small.insert(n, g);
+                    }
+                }
+            }
+            for (n, g) in small {
+                let k = base(n);
+                println!("{n} {k} {} {:.6} {} {} {} {}{}", n - k * k, now[n], g.w, g.h, g.sq.len() - (g.w * g.h) as usize, g.keep.0 as u8, g.keep.1 as u8);
+            }
+        }
         "close" => {
             println!("{} better", close(&b));
             report(&b);
         }
+        "force" => force::run(&b, &a, &crew),
         "hop" => hop::run(&b, &a, &crew),
+        "grow" => library::grow(&b, &a, &crew),
+        "gadgets" => library::gadgets(&b, &a, &crew),
+        "pair" => pair::run(&b, &a, &crew),
         "polish" => hop::polish(&b, &a, &crew),
         "export" => {
             bank::write_csv(&b, a.text("csv").expect("--csv")).expect("write csv");

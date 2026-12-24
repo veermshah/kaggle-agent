@@ -36,7 +36,7 @@ fn corners(s: &Sq) -> [(f64, f64); 4] {
 }
 
 /// Linearised constraint "corner of b stays outside the face of a", for the two closest corners.
-fn face(rows: &mut Rows, a: &Sq, b: &Sq, va: usize, vb: usize, quarter: usize, d: f64, t: usize) {
+fn face(rows: &mut Rows, a: &Sq, b: &Sq, va: usize, vb: usize, quarter: usize, d: f64, t: usize, ride: (usize, f64)) {
     let (n, c) = a.a.sin_cos();
     let u = [(c, n), (-n, c), (-c, -n), (n, -c)][quarter];
     let mut cs: Vec<(f64, (f64, f64))> = corners(b)
@@ -54,7 +54,7 @@ fn face(rows: &mut Rows, a: &Sq, b: &Sq, va: usize, vb: usize, quarter: usize, d
         let at = |v: usize, k: usize| if v == NONE { NONE } else { 3 * v + k };
         rows.add(
             g / d,
-            &[(at(va, 0), -u.0), (at(va, 1), -u.1), (at(va, 2), ta), (at(vb, 0), u.0), (at(vb, 1), u.1), (at(vb, 2), tb), (t, 1.0)],
+            &[(at(va, 0), -u.0), (at(va, 1), -u.1), (at(va, 2), ta), (at(vb, 0), u.0), (at(vb, 1), u.1), (at(vb, 2), tb), (t, 1.0), (ride.0, ride.1 * (u.0 + u.1))],
         );
     }
 }
@@ -74,13 +74,20 @@ fn best_face(p: &Sq, q: &Sq) -> (bool, usize) {
     (best.1, best.2)
 }
 
-/// One LP step of trust radius `d`. Squares outside `mob` stay put; with `free_f` the side may change.
-/// Returns the moved packing.
-pub fn step(p: &Pack, mob: Option<&[bool]>, free_f: bool, d: f64) -> Option<Pack> {
+/// What a square may do in a step.
+pub const FREE: u8 = 0;
+/// Part of the lattice anchored at the lower left.
+pub const FIXED: u8 = 1;
+/// Part of the lattice anchored at the upper right, which moves by (df, df).
+pub const RIDES: u8 = 2;
+
+/// One LP step of trust radius `d`; with `free_f` the side may change. Returns the moved packing.
+pub fn step(p: &Pack, role: Option<&[u8]>, free_f: bool, d: f64) -> Option<Pack> {
+    let is = |i: usize| role.map_or(FREE, |r| r[i]);
     let mut var = vec![NONE; p.sq.len()];
     let mut m = 0;
     for i in 0..p.sq.len() {
-        if mob.map_or(true, |k| k[i]) {
+        if is(i) == FREE {
             var[i] = m;
             m += 1;
         }
@@ -97,9 +104,10 @@ pub fn step(p: &Pack, mob: Option<&[bool]>, free_f: bool, d: f64) -> Option<Pack
         if gap(a, b) > 4.8 * d {
             continue;
         }
+        let ride = |v: usize| if free_f && is(v) == RIDES { 1.0 } else { 0.0 };
         match best_face(a, b) {
-            (false, k) => face(&mut rows, a, b, var[i], var[j], k, d, t),
-            (true, k) => face(&mut rows, b, a, var[j], var[i], k, d, t),
+            (false, k) => face(&mut rows, a, b, var[i], var[j], k, d, t, (vf, ride(j) - ride(i))),
+            (true, k) => face(&mut rows, b, a, var[j], var[i], k, d, t, (vf, ride(i) - ride(j))),
         }
     }
     let (w, h) = (p.w + p.f, p.h + p.f);
@@ -161,6 +169,9 @@ pub fn step(p: &Pack, mob: Option<&[bool]>, free_f: bool, d: f64) -> Option<Pack
             s.x += d * z[v];
             s.y += d * z[v + 1];
             s.a = fold(s.a + d * z[v + 2]);
+        } else if free_f && is(i) == RIDES {
+            s.x += d * z[vf];
+            s.y += d * z[vf];
         }
     }
     if free_f {
@@ -231,13 +242,17 @@ pub struct Opts {
 
 /// Minimise the side from any start, feasible or not. The result is not hardened.
 pub fn quench(p: &Pack, o: &Opts) -> Pack {
+    quench_roles(p, None, o)
+}
+
+pub fn quench_roles(p: &Pack, role: Option<&[u8]>, o: &Opts) -> Pack {
     let merit = |p: &Pack| p.f + 25.0 * (-p.min_gap()).max(0.0);
     let mut cur = p.clone();
     let mut m = merit(&cur);
     let mut d = o.start;
     let mut hist = vec![m];
     for it in 0..o.max_steps {
-        let Some(nx) = step(&cur, None, true, d) else {
+        let Some(nx) = step(&cur, role, true, d) else {
             d *= 0.3;
             if d < o.stop {
                 break;
@@ -275,6 +290,7 @@ pub fn quench(p: &Pack, o: &Opts) -> Pack {
 
 /// Remove overlaps around a changed cluster at a fixed side. Only `mob` moves.
 pub fn repair(p: &Pack, mob: &[bool], steps: usize) -> Option<Pack> {
+    let role: Vec<u8> = mob.iter().map(|&m| if m { FREE } else { FIXED }).collect();
     let viol = |p: &Pack| -p.min_gap();
     let mut cur = p.clone();
     let mut v = viol(&cur);
@@ -283,7 +299,7 @@ pub fn repair(p: &Pack, mob: &[bool], steps: usize) -> Option<Pack> {
         if v < 1e-7 {
             return Some(cur);
         }
-        match step(&cur, Some(mob), false, d) {
+        match step(&cur, Some(&role), false, d) {
             Some(nx) => {
                 let nv = viol(&nx);
                 if nv < v {

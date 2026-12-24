@@ -1,7 +1,9 @@
 //! Sweep of the strip constructor over gadget shapes, with an LP quench of the most promising starts.
 use crate::bank::Bank;
+use crate::compose::{Plan, DM};
 use crate::geom::{Pack, Rng};
 use crate::slp::{quench, Opts};
+use crate::library::tight;
 use crate::strip::{build, phases, Shape};
 use crate::{Args, Crew};
 use std::f64::consts::FRAC_PI_4;
@@ -16,19 +18,31 @@ struct Start {
 }
 
 /// For each surplus dm, the starts with the smallest fraction, at most `per` and at different angles.
-fn starts(w: usize, h: usize, keep: (bool, bool), per: usize, rng: &mut Rng) -> Vec<Vec<Start>> {
-    let mut found: Vec<Vec<Start>> = vec![vec![]; crate::compose::DM + 1];
+/// `need[dm]` is the fraction above which a gadget is of no use (0 when nobody wants it).
+fn starts(w: usize, h: usize, keep: (bool, bool), per: usize, need: &[f64], step: f64, rng: &mut Rng) -> Vec<Vec<Start>> {
+    let mut found: Vec<Vec<Start>> = vec![vec![]; DM + 1];
     let shift = rng.f();
-    let mut f = 0.47 + 0.01 * rng.f();
-    while f < 0.995 {
+    let wanted = || need.iter().copied().filter(|&f| f > 0.0);
+    let low = wanted().fold(1.0, f64::min) - 0.07;
+    let high = wanted().fold(0.0, f64::max) + 0.005;
+    let mut f = low.max(0.45) + step * rng.f();
+    while f < high.min(0.995) {
         let sh = Shape { w, h, f, keep };
-        for i in -66..=66 {
-            let th = FRAC_PI_4 + if i == 0 { 0.0 } else { (i as f64 + 0.4 * (shift - 0.5)) * 0.01 };
-            for ph in phases(&sh, th) {
-                for tol in [0.0, 0.07] {
+        let mut angles: Vec<f64> = vec![];
+        if step > 0.008 {
+            angles.push(FRAC_PI_4);
+            angles.extend((-66..=66).map(|i| FRAC_PI_4 + (i as f64 + 0.4 * (shift - 0.5)) * 0.01));
+        }
+        angles.extend(tight(w as f64 + f, w));
+        angles.extend(tight(h as f64 + f, h).into_iter().map(|t| 2.0 * FRAC_PI_4 - t));
+        for th in angles {
+            let sec = 1.0 / th.cos();
+            let more = [rng.f() * sec, rng.f() * sec];
+            for ph in phases(&sh, th).into_iter().chain(more) {
+                for tol in [0.0, 0.03 + 0.07 * rng.f()] {
                     let n = build(&sh, th, ph, tol, false).0;
-                    let dm = (n - (w * h) as i32).min(crate::compose::DM as i32);
-                    if dm <= 0 {
+                    let dm = (n - (w * h) as i32).min(DM as i32);
+                    if dm <= 0 || f > need[dm as usize] + 0.005 || f < need[dm as usize] - 0.08 {
                         continue;
                     }
                     let list = &mut found[dm as usize];
@@ -39,7 +53,7 @@ fn starts(w: usize, h: usize, keep: (bool, bool), per: usize, rng: &mut Rng) -> 
                 }
             }
         }
-        f += 0.01;
+        f += step;
     }
     found
 }
@@ -54,10 +68,19 @@ pub fn drop_extra(p: &mut Pack, n: usize, rng: &mut Rng) {
 
 pub fn run(b: &Bank, a: &Args, crew: &Crew) {
     let (wmax, hmax, per) = (a.get("wmax", 12), a.get("hmax", 31), a.get("per-dm", 4));
+    let (wmin, hmin) = (a.get("wmin", 2), a.get("hmin", 2));
+    // With a target state, only gadgets that would improve one of its puzzles are worth a quench.
+    let target = a.text("target").map(Bank::open);
+    let plan = target.as_ref().map(|t| {
+        let gs: Vec<Pack> = crate::donors(&[t, b], crew).into_iter().map(|g| g.0).collect();
+        (Plan::new(&gs), crate::fractions(t))
+    });
+    let step = a.get("step", 0.01);
+    let margin = a.get("show", 0.0);
     let resume = a.get("resume", 0) == 1;
     let mut shapes = vec![];
-    for w in 1..=wmax {
-        for h in w..=hmax {
+    for w in wmin..=wmax {
+        for h in w.max(hmin)..=hmax {
             for keep in [(false, false), (true, false), (true, true)] {
                 shapes.push((w, h, keep));
             }
@@ -65,6 +88,12 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
     }
     // Small shapes first: they are cheap and enter most compositions.
     shapes.sort_by_key(|s| s.0 * s.1);
+    if plan.is_some() {
+        let mut rng = Rng(crew.seed);
+        for i in (1..shapes.len()).rev() {
+            shapes.swap(i, rng.below(i + 1));
+        }
+    }
     let marks = b.dir.join("scanned");
     std::fs::create_dir_all(&marks).expect("state dir");
     let (done, won) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -74,7 +103,17 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
         if resume && mark.exists() {
             return;
         }
-        let list = starts(w, h, keep, per, rng);
+        let need: Vec<f64> = (0..=DM)
+            .map(|dm| match &plan {
+                _ if dm == 0 => 0.0,
+                Some((p, now)) => p.need(w, h, dm, keep, &|k, d| now.get(k * k + d).copied().unwrap_or(0.0)).0,
+                None => 0.995,
+            })
+            .collect();
+        if need.iter().all(|&f| f <= 0.0) {
+            return;
+        }
+        let list = starts(w, h, keep, per, &need, step, rng);
         let mut better = f64::MAX;
         for dm in (1..list.len()).rev() {
             // A start with one square too many also serves the next smaller surplus.
@@ -93,10 +132,14 @@ pub fn run(b: &Bank, a: &Args, crew: &Crew) {
                 if p.sq.len() != w * h + dm {
                     continue;
                 }
-                let mut q = quench(&p, &Opts { start: 0.04, stop: 1e-9, max_steps: 50, target: best.min(better) });
+                let goal = if plan.is_some() { need[dm] } else { best.min(better) };
+                let mut q = quench(&p, &Opts { start: 0.04, stop: 1e-9, max_steps: 50, target: goal });
                 q.harden();
                 if q.f < best {
                     best = q.f;
+                    if plan.is_some() && q.f < need[dm] - 1e-9 + margin && q.min_gap() > -1e-9 {
+                        println!("{w}x{h}+{dm} {keep:?}: {:.6} against the needed {:.6} at {:.4} rad", q.f, need[dm], s.th);
+                    }
                     if b.offer_gadget(&q, "strip") {
                         won.fetch_add(1, Ordering::Relaxed);
                     }

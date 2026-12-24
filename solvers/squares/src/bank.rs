@@ -66,7 +66,7 @@ pub struct Bank {
     pub dir: PathBuf,
 }
 
-fn write(path: &Path, head: &str, sq: &[Sq]) {
+pub fn write(path: &Path, head: &str, sq: &[Sq]) {
     let tmp = path.with_extension(format!("tmp{:?}", std::thread::current().id()));
     let mut out = String::with_capacity(sq.len() * 60 + 64);
     out.push_str(head);
@@ -78,7 +78,7 @@ fn write(path: &Path, head: &str, sq: &[Sq]) {
     fs::rename(&tmp, path).expect("replace state");
 }
 
-fn read(path: &Path) -> Option<(String, Vec<Sq>)> {
+pub fn read(path: &Path) -> Option<(String, Vec<Sq>)> {
     let f = std::io::BufReader::new(fs::File::open(path).ok()?);
     let mut lines = f.lines().map_while(Result::ok);
     let head = lines.next()?;
