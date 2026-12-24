@@ -58,6 +58,16 @@ def _http_status(exc: BaseException | None) -> int | None:
     return None
 
 
+def _reason(exc: BaseException) -> str:
+    """Kaggle's own words for turning a request down, on one line; its replies are JSON with a `message`."""
+    try:
+        body = exc.response.json()
+        text = body.get("message") or (body.get("error") or {}).get("message") or ""
+    except (AttributeError, ValueError, TypeError):
+        return ""
+    return " ".join(str(text).split())[:300]
+
+
 def _refused(exc: BaseException) -> bool:
     """True when Kaggle answered with a 4xx, i.e. it saw the request and turned it down."""
     code = _http_status(exc)
@@ -152,8 +162,9 @@ class KaggleApiClient:
             text = str(exc)
             if "403" in text or "Forbidden" in text:
                 raise KaggleError(
-                    "Kaggle returned 403. You must join the competition and accept its rules on kaggle.com "
-                    "before the API allows downloads or submissions."
+                    f"Kaggle returned 403 ({_reason(exc) or 'no reason given'}). Usual causes: the competition is not "
+                    "joined and its rules not accepted on kaggle.com, the account is not verified there, or the API "
+                    "token lacks the permission."
                 ) from exc
             if "401" in text:
                 raise KaggleAuthError("Kaggle rejected the credentials (401). Regenerate your API token.") from exc

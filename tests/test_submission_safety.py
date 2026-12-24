@@ -231,3 +231,27 @@ def test_repeating_llm_falls_back_to_the_heuristic(comp, tracker):
                                   "ValueError in the worker, retry on CPU"])
 def test_notes_with_errors_or_held_out_scores_stay_private(text):
     assert safe_note(text, set()) is None
+
+
+@pytest.mark.parametrize("body, expected", [
+    ({"code": 403, "message": "Verify your\nphone number"}, "Verify your phone number"),
+    ({"error": {"message": "Missing scope"}}, "Missing scope"),
+    (["odd"], "no reason given"),
+    (None, "no reason given"),
+])
+def test_a_403_passes_on_the_reason_kaggle_gives(body, expected):
+    from types import SimpleNamespace
+
+    from competitions.kaggle_client import KaggleApiClient, KaggleError
+
+    def refuse():
+        def as_json():
+            if body is None:
+                raise ValueError("not JSON")
+            return body
+        error = RuntimeError("403 Client Error: Forbidden")
+        error.response = SimpleNamespace(status_code=403, json=as_json)
+        raise error
+
+    with pytest.raises(KaggleError, match=expected):
+        KaggleApiClient()._call(refuse)
