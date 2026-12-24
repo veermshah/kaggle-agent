@@ -25,7 +25,7 @@ const HELP: &str = "squares COMMAND --state DIR [--threads N] [--max-seconds S] 
   merge --from DIR           keep every better packing and gadget of another state
   scan [--wmax W] [--hmax H] [--per-dm N] [--resume 1]   strip constructor plus LP on every gadget shape
   compose [--donors DIR]     cut gadgets out of the packings, recombine them for every n, repeat
-  force [--n A-B] [--round S]   overlap-energy search just under the present side
+  force [--n A-B] [--list FILE] [--round S]   overlap-energy search just under the present side
   hop [--mode gadgets|puzzles] [--n A-B] [--donors DIR] [--round S]   basin hopping where it pays
   grow [--evals N]           library of ribbons: best angle and phase per shape and surplus
   gadgets [--target DIR] [--reach F]   LP on library ribbons that are close to being useful
