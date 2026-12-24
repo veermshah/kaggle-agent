@@ -184,6 +184,7 @@ run `python main.py resume`.
 | `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), GLMBoost (binary / regression, 5,000+ rows), plus RealMLP and TabM when PyTorch sees a CUDA GPU; on binary tasks with 20,000+ rows then GenTF, a generative transformer (~45 min for 700k rows x 27 features) |
 | `tune:<family>` | Optuna TPE + median pruning on the two strongest families and the best neural one, which gets fewer, longer trials (study persisted, resumable, warm-started) |
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
+| `robust:linear` | regression, up to 50,000 rows: a lasso that takes logs of long-tailed columns and refits without extreme training rows (`l1`, `log_skewed`, `trim`) |
 | `target:` | log1p target for skewed non-negative regression targets |
 | `revisit:<family>` | carries a winning feature set to the other families |
 | `te:<family>` | target encodings of exact high-cardinality values, their crosses with key columns, in-fold selected pairs, several smoothing levels |

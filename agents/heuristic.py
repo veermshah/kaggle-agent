@@ -32,6 +32,7 @@ NEVER_PARKED = {"ensemble", "stack", "calibrate", "refine"}
 MAX_BINS = 255          # boosting libraries merge a column's values into this many bins
 MIN_ROWS_PER_VALUE = 5  # rarer values carry no usable target statistics
 NEURAL_SECONDS = 600.0      # assumed cost of a neural experiment before one has run
+SMALL_DATA_ROWS = 50_000    # below this: robust linear models and unweighted blends are proposed too
 # GenTF: measured on an RTX 5070 Ti with 5 folds, holdout and test scoring included. Too slow to tune or vary
 # automatically, so it only gets a baseline and a seed bag.
 GENTF_MIN_ROWS = 20_000
@@ -232,6 +233,19 @@ class HeuristicAgent:
                                      f"original:{fam_best['model']}", parent_id=fam_best["id"]),
                             secs.get(fam_best["model"], default_secs) * 1.3))
 
+        # A robust lasso on small regression data: a few odd rows ruin plain least squares, and without them a
+        # linear model makes different mistakes from trees, which is what a blend needs.
+        linear = ctx.best_by_family.get("linear")
+        if ctx.task_type == "regression" and linear and ctx.n_train_rows <= SMALL_DATA_ROWS \
+                and not any(e["model"] == "linear" and (e["params"] or {}).get("l1") for e in ctx.experiments):
+            spec = {"kind": "train", "model": "linear", "features": top["features"],
+                    "params": {"alpha": 0.005, "l1": True, "trim": 3.5, "log_skewed": True},
+                    "feature_params": top["feature_params"], "target_transform": top["target_transform"],
+                    "seed": linear["seed"], **self._base(top)}
+            out.append((Proposal(spec, f"Leaving extreme rows out of the fit and dropping weak columns should improve on "
+                                       f"the plain linear model ({linear['cv_score']:.6f}) and add variety to a blend.",
+                                 "robust:linear", parent_id=linear["id"]), secs.get("linear", default_secs)))
+
         # Regression target transform.
         if ctx.task_type == "regression" and ctx.target_stats.get("non_negative") \
                 and abs(ctx.target_stats.get("skew", 0)) > 1 and top["target_transform"] == "none":
@@ -307,6 +321,17 @@ class HeuristicAgent:
             out.append(Proposal({**base, "method": "hill_climb", "space": "rank", "top_k": 20},
                                 "AUC only depends on ranks, so blending ranks removes calibration differences "
                                 "between model families.", "ensemble:hill_climb_rank"))
+        # On small data fitted weights chase a few rows; a plain average of the best model per family has nothing
+        # to fit. Families far behind the best would only drag it down.
+        best_each = sorted(ctx.best_by_family.values(), key=lambda e: e["cv_score"],
+                           reverse=ctx.metric_obj.greater_is_better)
+        close = [e for e in best_each if abs(e["cv_score"] - best["cv_score"]) <= 0.05 * abs(best["cv_score"])][:4]
+        if ctx.n_train_rows <= SMALL_DATA_ROWS and len(close) >= 2:
+            mean = {**base, "method": "mean", "members": [e["id"] for e in close]}
+            if ctx.task_type != "regression":
+                mean["space"] = "logit"
+            out.append(Proposal(mean, "On little data, a plain average of the best model of each family is steadier than "
+                                      "a blend with fitted weights.", "ensemble:mean"))
         if ctx.task_type == "binary" and ctx.metric == "logloss":
             out.append(Proposal({**climb, "calibrate": True},
                                 "Platt-calibrating the blend (fit in nested CV) lowers log loss.", "calibrate:ensemble"))
