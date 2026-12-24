@@ -148,7 +148,11 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
     a.choosy = plan.choosy;
-    let hot = plan.hot.unwrap_or(if run.kind == "fresh" { 3.0 } else { 0.3 });
+    let hot = plan.hot.unwrap_or(match run.kind.as_str() {
+        "fresh" => 3.0,
+        "cross" => 1.0,
+        _ => 0.3,
+    });
     let q = Params { seconds: run.seconds, hot, ..plan.params.clone() };
     let mut offered = usize::MAX;
     let finished = a.cool(&q, run.done, &mut |a, done| {

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage:
   santa solve  --puzzles P.csv --state DIR --max-seconds N [--threads 4] [--kind fresh|reheat|cross|mix] [--others A.csv,DIR] [--base 60]
-               [--longest 7200] [--rounds N] [--ids 0094,0235] [--sample 40] [--trace]
+               [--longest 7200] [--rounds N] [--ids 0094,0235] [--sample 40] [--at-least LENGTH] [--trace]
                [--hot X] [--cold 0.01] [--rebuild 0.5] [--shrink 0.03] [--keep 200]
                [--grow 0] [--grow-spares 0.3] [--choosy 0.5]
   santa merge  --puzzles P.csv --state DIR --from DIR_OR_CSV
@@ -58,6 +58,8 @@ fn run() -> Result<(), String> {
             if let Some(ids) = args.get("ids") {
                 puzzles.retain(|p| ids.split(',').any(|i| p.id.ends_with(i)));
             }
+            let shortest = args.num("at-least", 0.0)? as usize;
+            puzzles.retain(|p| shortest == 0 || store.best(p).is_none_or(|b| b.len() >= shortest));
             let sample = args.num("sample", 0.0)? as usize;
             if sample > 0 {
                 let step = puzzles.len() / sample;
