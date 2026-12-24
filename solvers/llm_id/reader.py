@@ -62,28 +62,27 @@ class Config:
     stage1_epochs: float = 1.0
     stage2_epochs: float = 2.0
     lr: float = 1e-4                    # LoRA; the heads use 10x; stage 2 uses half of both
+    checkpointing: bool = True          # recompute activations: about 30% slower, far less memory
     seed: int = 0
     centred_weight: float = 0.25        # share of the centred head in the final log-probability
     params_b: float = 14.77             # only for `estimate`
     hidden: int = 5120
 
 
+SPARK = dict(quant="none", checkpointing=False, pack_tokens=2048, accumulate=2)
 PRESETS = {
     # RTX 5070 Ti, 16 GB: 14B in 4 bits. The first choice for this machine.
     "5070ti": Config(name="qwen14b_joint"),
     # Same card, faster and more different from the 14B readers; also the quick check that the whole path works.
     "5070ti-8b": Config(name="qwen8b_joint", base="Qwen/Qwen3-8B-Base", params_b=8.19, hidden=4096, pack_tokens=2048),
-    # DGX Spark, 128 GB unified: no quantisation, larger base models.
-    "spark": Config(name="mistral24b_joint", base="mistralai/Mistral-Small-24B-Base-2501", quant="none", params_b=23.57,
-                    pack_tokens=4096, accumulate=1),
-    "spark-qwen8b": Config(name="qwen8b_joint", base="Qwen/Qwen3-8B-Base", quant="none", params_b=8.19, hidden=4096,
-                           pack_tokens=4096, accumulate=1),
-    "spark-qwen14b": Config(name="qwen14b_joint", quant="none", pack_tokens=4096, accumulate=1),
-    "spark-phi4": Config(name="phi4_joint", base="microsoft/phi-4", quant="none", params_b=14.66, pack_tokens=4096, accumulate=1),
-    "spark-qwen27b": Config(name="qwen27b_single", base="Qwen/Qwen3.8-27B", mode="single", quant="none", params_b=26.9,
-                            pack_tokens=4096, accumulate=1),
-    "spark-gemma31b": Config(name="gemma31b_joint", base="google/gemma-4-31B", quant="none", params_b=30.7, hidden=5376,
-                             pack_tokens=4096, accumulate=1),
+    # DGX Spark, 128 GB unified: no quantisation, no checkpointing, first two thirds of the layers (as in the public LoRA24
+    # readers). Measured with `bench` on Qwen3-8B: 1,131 tokens/s at 23 GB, against 381 with all layers and checkpointing.
+    "spark-qwen8b": Config(name="qwen8b_joint", base="Qwen/Qwen3-8B-Base", keep_layers=0.667, params_b=8.19, hidden=4096, **SPARK),
+    "spark-qwen14b": Config(name="qwen14b_joint", keep_layers=0.675, **SPARK),
+    "spark-phi4": Config(name="phi4_joint", base="microsoft/phi-4", keep_layers=0.675, params_b=14.66, **SPARK),
+    "spark-mistral24b": Config(name="mistral24b_joint", base="mistralai/Mistral-Small-24B-Base-2501", keep_layers=0.7, params_b=23.57, **SPARK),
+    "spark-gemma31b": Config(name="gemma31b_joint", base="google/gemma-4-31B", keep_layers=0.7, params_b=30.7, hidden=5376, **SPARK),
+    "spark-qwen27b": Config(name="qwen27b_single", base="Qwen/Qwen3.8-27B", mode="single", keep_layers=0.7, params_b=26.9, **SPARK),
     # CPU smoke test.
     "tiny": Config(name="tiny", base="HuggingFaceTB/SmolLM2-135M", quant="none", rank=8, alpha=16, pack_tokens=1024, accumulate=1,
                    stage1_per_model=40, params_b=0.135, hidden=576),
@@ -91,8 +90,8 @@ PRESETS = {
 
 # Sustained training speed in FLOP/s. 5090: 1,100 tokens/s from the timing in nishantdahal's notebook (Qwen3-14B, 27 of 40
 # layers, 40k passages in 90 min). The others are scaled from it by the cards' peak rates; 4-bit weights cost about 40%.
-# These are estimates: run `bench` before planning around them.
-MACHINES = {"rtx5070ti": (27e12, 16), "dgx-spark": (15e12, 119), "kaggle-t4": (15e12, 15)}
+# The Spark's number is measured (Qwen3-8B, no checkpointing). The rest are estimates: run `bench` before relying on them.
+MACHINES = {"rtx5070ti": (27e12, 16), "dgx-spark": (37e12, 119), "kaggle-t4": (15e12, 15)}
 TOKENS_PER_PASSAGE = 160
 POOL_ROWS = (15489, 14896, 14736, 14136, 11241, 10622, 7985, 6830, 6491, 5247, 4943, 4846, 4761, 4361, 3634, 3525, 3396, 1745)
 
@@ -217,9 +216,8 @@ def add_lora(module, rank, alpha, dropout):
 
         def forward(self, x):
             y = self.base(x)
-            with torch.autocast(x.device.type, enabled=False):
-                h = self.drop(x.float())
-                z = nn.functional.linear(nn.functional.linear(h, self.A.float()), self.B.float())
+            h = self.drop(x)                      # weights stay float32 for the optimizer, the product uses the model's type
+            z = nn.functional.linear(nn.functional.linear(h, self.A.to(h.dtype)), self.B.to(h.dtype))
             return y + (z * self.scale).to(y.dtype)
 
     n = 0
@@ -488,7 +486,7 @@ def tokenizer_for(cfg, base=None):
 
 def new_reader(cfg, device, base=None, dtype=None, train=True, device_map=None):
     model = build_reader(load_backbone(cfg, device, base, dtype, device_map), cfg)
-    if train and device != "cpu":
+    if train and device != "cpu" and cfg.checkpointing:
         model.backbone.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         model.backbone.enable_input_require_grads()
     return model
@@ -520,6 +518,11 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
         p = p.iloc[rows].reset_index(drop=True)
         if not train_stage(model, Tokens(tok, p.text, cfg), p.prompt_group.to_numpy(str), encode(p.model), cfg, 1, stage1, deadline, log=log):
             return False
+        # The pool has no training prompts, so train.csv is unseen here: what the pool alone teaches.
+        rows = virtual_tests(prompts, np.arange(len(y)), np.random.RandomState(3))
+        groups = [[v[i] for i in g] for v in rows for g in group_passages(d.text.to_numpy(object)[v], max_size=cfg.max_group)]
+        score = balanced_accuracy(y, combine(*predict(model, host, groups, cfg), cfg.centred_weight).argmax(1))
+        log(f"after stage 1, on all of train.csv: {score:.4f}")
 
     def reset():
         import torch
@@ -623,7 +626,7 @@ def estimate():
         layers = 40 * cfg.keep_layers
         lora = 2 * cfg.rank * 7 * 2.0 * cfg.hidden * layers       # about 7 linear layers per block, mean width 2 x hidden
         train = lora * (4 + 8) / 2**30                                            # float32 weights + Adam moments
-        acts = cfg.pack_tokens * cfg.hidden * 2 * (layers + 14) / 2**30 + 1.0
+        acts = cfg.pack_tokens * cfg.hidden * 2 * (layers + 14 if cfg.checkpointing else 25 * layers) / 2**30 + 1.0
         rate = flops * (0.6 if nf4 else 1.0) / (6 * params)
         rows.append({"preset": name, "machine": machine, "base": cfg.base, "memory_gib": round(weights + train + acts, 1), "fits_gib": room,
                      "tokens_per_s": round(rate), **hours(cfg, rate, POOL_ROWS), "kaggle_t4_inference_min":
@@ -652,7 +655,8 @@ def main(argv=None):
     cfg = dataclasses.replace(PRESETS[a.preset])
     for item in a.set:
         k, v = item.split("=", 1)
-        setattr(cfg, k, type(getattr(cfg, k))(v))
+        kind = type(getattr(cfg, k))
+        setattr(cfg, k, v.lower() in ("1", "true", "yes") if kind is bool else kind(v))
     if a.cmd == "bench":
         bench(cfg, a.device, a.base)
         return
