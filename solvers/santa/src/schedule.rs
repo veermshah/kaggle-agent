@@ -5,18 +5,14 @@
 //! requests, which operand is prepared first, which recipe is used) and simulated annealing over them minimises the
 //! register overflow. Lazy ordering is described in Viktor Barbarich's public notebook; the code here is new.
 
-use crate::puzzle::{Instr, Program};
+use crate::line::{Line, Recipe};
+use crate::puzzle::Program;
 use crate::rng::Rng;
 use crate::state::{State, NONE, SLOTS};
 
-#[derive(Clone, Copy)]
-struct Recipe {
-    op: u8,
-    a: u32,
-    b: u32,
-}
-
 pub struct Scheduler {
+    /// The slot of every node.
+    nodes: Vec<u32>,
     n: usize,
     starts: usize,
     registers: usize,
@@ -77,23 +73,12 @@ impl Scheduler {
             return None;
         }
         let n = nodes.len();
-        let mut recipes = vec![vec![]; n];
-        for i in starts..n {
-            let x = nodes[i];
-            if s.val[x as usize] == 1 {
-                recipes[i].push(Recipe { op: b'/', a: 0, b: 0 });
-            }
-            for (op, a, b) in s.recipes(x) {
-                let (ra, rb) = (rank[a as usize], rank[b as usize]);
-                if ra < i as u32 && rb < i as u32 {
-                    recipes[i].push(Recipe { op, a: ra, b: rb });
-                }
-            }
-        }
+        let recipes = recipes(s, &nodes, starts, true);
         let pick = recipes.iter().map(|r| if r.is_empty() { 0 } else { rng.below(r.len()) as u32 }).collect();
         let flip = (0..n).map(|_| rng.below(2) == 0).collect();
         let request = (starts as u32..n as u32).collect();
         Some(Scheduler {
+            nodes,
             n,
             starts,
             registers: s.p.registers,
@@ -264,52 +249,28 @@ impl Scheduler {
         cur == 0
     }
 
-    /// The program of the last evaluated order; `None` if it needs too many registers.
-    pub fn program(&mut self) -> Option<Program> {
-        if self.evaluate() > 0 {
-            return None;
-        }
-        let order = self.order.clone();
-        let mut left = vec![0u32; self.n];
-        for &x in &order {
-            let r = self.recipe(x as usize);
-            left[r.a as usize] += 1;
-            if r.b != r.a {
-                left[r.b as usize] += 1;
-            }
-        }
-        let mut reg = vec![usize::MAX; self.n];
-        let mut free: Vec<usize> = (0..self.registers).rev().collect();
-        for i in 0..self.starts {
-            reg[i] = i;
-            if left[i] > 0 {
-                free.retain(|&r| r != i);
-            }
-        }
-        let mut prog = vec![];
-        for &x in &order {
-            let r = self.recipe(x as usize);
-            let (a, b) = (r.a as usize, r.b as usize);
-            let (ra, rb) = (reg[a], reg[b]);
-            left[a] -= 1;
-            if left[a] == 0 {
-                free.push(ra);
-            }
-            if b != a {
-                left[b] -= 1;
-                if left[b] == 0 {
-                    free.push(rb);
-                }
-            }
-            let d = *free.last()?;
-            prog.push(Instr { op: r.op, a: ra as u8, b: rb as u8, d: d as u8 });
-            reg[x as usize] = d;
-            if left[x as usize] > 0 {
-                free.pop();
-            }
-        }
-        Some(prog)
+}
+
+/// The recipes of every node; if `ranked`, only those that use nodes before it.
+fn recipes(s: &State, nodes: &[u32], starts: usize, ranked: bool) -> Vec<Vec<Recipe>> {
+    let mut rank = vec![NONE; s.val.len()];
+    for (i, &x) in nodes.iter().enumerate().rev() {
+        rank[x as usize] = i as u32;
     }
+    let mut recipes = vec![vec![]; nodes.len()];
+    for i in starts..nodes.len() {
+        let x = nodes[i];
+        if s.val[x as usize] == 1 {
+            recipes[i].push(Recipe { op: b'/', a: 0, b: 0 });
+        }
+        for (op, a, b) in s.recipes(x) {
+            let (a, b) = (rank[a as usize], rank[b as usize]);
+            if !ranked || (a < i as u32 && b < i as u32) {
+                recipes[i].push(Recipe { op, a, b });
+            }
+        }
+    }
+    recipes
 }
 
 fn shift(v: &mut [u32], from: usize, to: usize) {
@@ -320,15 +281,52 @@ fn shift(v: &mut [u32], from: usize, to: usize) {
     }
 }
 
-/// Tries a few random recipe rankings; `iters` annealing steps each.
+/// Lazy orders first (`iters` annealing steps from each of `tries` random recipe rankings), then the best of those is
+/// annealed directly.
 pub fn schedule(s: &State, tries: usize, iters: usize, rng: &mut Rng) -> Option<Program> {
     for _ in 0..tries {
         let mut sc = Scheduler::new(s, rng)?;
-        if sc.fit(iters, rng) {
-            if let Some(p) = sc.program() {
-                return Some(p);
-            }
+        sc.fit(iters / 6, rng);
+        sc.evaluate();
+        let mut cur = vec![Recipe { op: 0, a: 0, b: 0 }; sc.n];
+        (sc.starts..sc.n).for_each(|i| cur[i] = sc.recipe(i));
+        let all = recipes(s, &sc.nodes, sc.starts, false);
+        let mut line = Line::new(sc.starts, sc.registers, &all, cur, std::mem::take(&mut sc.order));
+        if line.fit(iters * 10, 2.0, 0.08, rng) {
+            return line.program();
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::construct;
+    use crate::puzzle::Puzzle;
+    use crate::verify::replay;
+
+    #[test]
+    fn order_annealing_keeps_its_books_and_fits_few_registers() {
+        let targets: Vec<u64> = (0..12).map(|i| 1_000_003 * (i * i + 3) + 77 * i).collect();
+        let mut p = Puzzle { id: "t".into(), starts: vec![2, 3, 7], targets, limit: 1 << 40, registers: 48 };
+        let mut rng = Rng::new(3);
+        let values = construct(&p, &mut rng);
+        let s = State::new(&p, &values);
+        let mut sc = Scheduler::new(&s, &mut rng).unwrap();
+        sc.evaluate();
+        let mut cur = vec![Recipe { op: 0, a: 0, b: 0 }; sc.n];
+        (sc.starts..sc.n).for_each(|i| cur[i] = sc.recipe(i));
+        let all = recipes(&s, &sc.nodes, sc.starts, false);
+        let mut line = Line::new(sc.starts, 1, &all, cur, sc.order.clone());
+        for _ in 0..200 {
+            line.fit(20, 2.0, 0.08, &mut rng);
+            line.check();
+        }
+        p.registers = 12;
+        let s = State::new(&p, &values);
+        let prog = schedule(&s, 5, 20_000, &mut rng).expect("fits twelve registers");
+        assert_eq!(prog.len(), s.cost());
+        replay(&p, &prog).unwrap();
+    }
 }

@@ -1,9 +1,10 @@
 //! Spreads runs over the puzzles and threads until the time is up.
 
 use crate::anneal::{Anneal, Params};
-use crate::construct::construct;
+use crate::construct::{construct, plain};
 use crate::puzzle::Puzzle;
 use crate::rng::Rng;
+use crate::schedule::schedule;
 use crate::state::State;
 use crate::store::{Running, Store};
 use crate::verify::replay;
@@ -112,7 +113,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
         };
         let start = State::new(p, &values).cost();
         // Long programs need more time per run, tiny ones hardly any.
-        let size = best.as_ref().map_or(start, |b| b.len()) as f64 / 120.0;
+        let size = best.as_ref().map_or(start, |b| b.len().min(start)) as f64 / 120.0;
         let seconds = (plan.base * size.powf(1.5) * 2f64.powi(round as i32 / 2)).clamp(0.2, plan.longest);
         Running { kind: kind.into(), seed: rng.next() >> 16, start, seconds, done: 0.0, values }
     });
@@ -137,6 +138,9 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     }
     if !finished {
         return false;
+    }
+    if a.best.is_none() && best.is_none() {
+        let _ = store.offer(p, &plain(p)); // did not fit the registers; something valid until a later run does
     }
     store.clear_running(&p.id);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
@@ -180,5 +184,24 @@ pub fn stats(puzzles: &[Puzzle], store: &Store, other: &HashMap<String, usize>) 
     }
     if missing > 0 {
         println!("{missing} puzzles have no program yet");
+    }
+}
+
+/// Orders the value sets of the best programs from scratch, as a check on the register allocation.
+pub fn place(puzzles: &[Puzzle], store: &Store, iters: usize) {
+    let mut by: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+    let mut rng = Rng::new(1);
+    for p in puzzles {
+        let Some(values) = store.best(p).and_then(|b| replay(p, &b).ok()) else { continue };
+        let s = State::new(p, &values);
+        let t = Instant::now();
+        let ok = schedule(&s, 1, iters, &mut rng).is_some();
+        let e = by.entry(p.family()).or_default();
+        e[0] += 1.0;
+        e[1] += ok as u8 as f64;
+        e[2] += t.elapsed().as_secs_f64() * 1e3;
+    }
+    for (k, e) in by {
+        println!("{k:16} {:4} sets, {:4} placed, {:.1} ms each", e[0], e[1], e[2] / e[0]);
     }
 }

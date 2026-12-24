@@ -2,6 +2,7 @@
 
 mod anneal;
 mod construct;
+mod line;
 mod pairs;
 mod puzzle;
 mod rebuild;
@@ -21,7 +22,8 @@ const USAGE: &str = "usage:
                [--hot X] [--cold 0.01] [--rebuild 0.5] [--shrink 0.03] [--keep 200]
   santa merge  --puzzles P.csv --state DIR --from DIR_OR_CSV
   santa export --puzzles P.csv --state DIR --out submission.csv
-  santa stats  --puzzles P.csv --state DIR [--against DIR_OR_CSV]";
+  santa stats  --puzzles P.csv --state DIR [--against DIR_OR_CSV]
+  santa place  --puzzles P.csv --state DIR [--iters 3000]   how often the register allocation succeeds";
 
 pub struct Args(BTreeMap<String, String>);
 
@@ -71,6 +73,7 @@ fn run() -> Result<(), String> {
             let other = args.get("against").map_or(Ok(Default::default()), |f| store::lengths(&puzzles, f.as_ref())).map_err(io)?;
             work::stats(&puzzles, &store, &other);
         }
+        "place" => work::place(&puzzles, &store, args.num("iters", 3000.0)? as usize),
         _ => return Err(USAGE.into()),
     }
     Ok(())

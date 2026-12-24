@@ -4,7 +4,7 @@
 //! there; when it finds none, the target is split as `x = q*b +- r` with `b` near the set, choosing the split whose
 //! parts look cheapest, and the parts are built first.
 
-use crate::puzzle::Puzzle;
+use crate::puzzle::{Instr, Program, Puzzle};
 use crate::rebuild::{Finder, Near, MAX_PLAN};
 use crate::rng::Rng;
 use crate::state::{State, NONE, SLOTS};
@@ -111,4 +111,33 @@ pub fn construct(p: &Puzzle, rng: &mut Rng) -> Vec<u64> {
     }
     b.s.prune(rng);
     b.s.values()
+}
+
+/// A long but always valid program: every target alone, bit by bit, with two registers besides the starting values.
+pub fn plain(p: &Puzzle) -> Program {
+    let (one, acc) = (p.starts.len() as u8, p.starts.len() as u8 + 1);
+    let mut prog = vec![Instr { op: b'/', a: 0, b: 0, d: one }];
+    for &t in p.targets.iter().filter(|t| **t > 1 && !p.starts.contains(t)) {
+        let top = 63 - t.leading_zeros();
+        for k in (0..top).rev() {
+            let from = if k + 1 == top { one } else { acc };
+            prog.push(Instr { op: b'+', a: from, b: from, d: acc });
+            if t >> k & 1 == 1 {
+                prog.push(Instr { op: b'+', a: acc, b: one, d: acc });
+            }
+        }
+    }
+    prog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::replay;
+
+    #[test]
+    fn plain_is_valid() {
+        let p = Puzzle { id: "t".into(), starts: vec![3, 5], targets: vec![1, 2, 3, 1023, (1 << 59) + 12345], limit: 1 << 60, registers: 48 };
+        replay(&p, &plain(&p)).unwrap();
+    }
 }
