@@ -36,6 +36,8 @@ impl Default for Params {
 #[derive(Default, Clone, Debug)]
 pub struct Stats {
     pub adds: u64,
+    /// Adds that were seen to change nothing before they were carried out.
+    pub idle: u64,
     pub drops: u64,
     pub rebuilds: u64,
     pub searched: u64,
@@ -116,18 +118,26 @@ impl<'a> Anneal<'a> {
             return;
         }
         self.s.sync_pairs();
-        let n = self.s.pairs.cand.len();
-        if n == 0 || !self.s.has_room() {
+        let cand = &self.s.pairs.cand;
+        if cand.is_empty() || !self.s.has_room() {
             return;
         }
-        let w = self.s.pairs.cand[self.rng.below(n)];
+        let w = cand[self.rng.below(cand.len())];
         if self.s.look(w) != NONE {
             return;
         }
         self.s.enumerate(w);
         if self.s.rel.len() >= 2 && self.s.rel_derives(w) {
-            self.s.add(w);
             self.stats.adds += 1;
+            if !self.s.would_free(w) {
+                // Nothing comes of `w` if it is dropped before anything else happens.
+                let next = self.rng.unit() * (spares + n as f64 + 1.0) - spares;
+                if (0.0..1.0).contains(&next) {
+                    self.stats.idle += 1;
+                    return;
+                }
+            }
+            self.s.add(w);
         }
     }
 
@@ -267,6 +277,21 @@ mod tests {
                 a.rebuild_move(spares * 50.0, 20);
             } else {
                 a.event(spares);
+            }
+            if i % 100 == 0 {
+                let w = a.s.pairs.cand[a.rng.below(a.s.pairs.cand.len().max(1))];
+                a.s.spares();
+                if a.s.look(w) == NONE && w != 1 {
+                    a.s.enumerate(w);
+                    if a.s.rel_derives(w) {
+                        let told = a.s.would_free(w);
+                        let before: Vec<bool> = (0..512).map(|u| a.s.can_drop(u)).collect();
+                        let x = a.s.add(w);
+                        let more = (0..512).any(|u| u != x && a.s.can_drop(u) && !before[u as usize]);
+                        assert_eq!(told, more, "step {i}");
+                        a.s.remove(x);
+                    }
+                }
             }
             if i % 100 < 2 {
                 a.s.check().unwrap_or_else(|e| panic!("step {i}: {e}"));

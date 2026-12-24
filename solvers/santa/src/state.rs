@@ -137,6 +137,9 @@ pub struct State<'a> {
     saves: Vec<Vec<Row>>,
     groups: Vec<Vec<u32>>,
     sweep: Vec<u32>,
+    /// Old rows, while something is only tried out.
+    trail: Vec<(u16, Row)>,
+    trying: bool,
 
     /// One-step values of the member list `pv`. It lags behind V until `sync_pairs`, so that a value added and
     /// dropped again soon after costs nothing here.
@@ -188,6 +191,8 @@ impl<'a> State<'a> {
             saves: vec![],
             groups: vec![],
             sweep: vec![],
+            trail: vec![],
+            trying: false,
             pairs: PairTable::new(12),
             pv: vec![],
             pend_add: vec![],
@@ -484,6 +489,7 @@ impl<'a> State<'a> {
     #[inline(always)]
     fn relax(&mut self, y: u16, g: Row) {
         let r = &mut self.rows[y as usize];
+        let old = *r;
         let mut news = 0;
         let mut g = g;
         g.0[(y as usize >> 6) & (g.0.len() - 1)] &= !(1 << (y & 63));
@@ -491,7 +497,10 @@ impl<'a> State<'a> {
             news |= g.0[i] & !r.0[i];
             r.0[i] |= g.0[i];
         }
-        if news != 0 && y != NOBODY {
+        if news != 0 {
+            if self.trying {
+                self.trail.push((y, old));
+            }
             self.queue.push(y as u32);
         }
     }
@@ -513,6 +522,56 @@ impl<'a> State<'a> {
                 self.relax(l.q, q);
             }
         }
+    }
+    /// Would `w` make any other value droppable? Uses `rel` from `enumerate(w)`; V stays as it is. If not, `w` would
+    /// only sit there until it is dropped again, which is what happens to nearly all of them.
+    pub fn would_free(&mut self, w: u64) -> bool {
+        if w == 1 || !self.rows_ok {
+            return true;
+        }
+        let rel = std::mem::take(&mut self.rel);
+        self.trying = true;
+        self.trail.clear();
+        self.queue.clear();
+        let and = |a: &Row, b: &Row| Row(std::array::from_fn(|i| a.0[i] & b.0[i]));
+        let mut own = Row::EMPTY;
+        loop {
+            let mut g = own;
+            for r in rel.iter().filter(|r| r.k < W_PLUS_W) {
+                let a = and(&self.rows[r.y as usize], &self.rows[r.z as usize]);
+                g.0.iter_mut().zip(a.0).for_each(|(g, a)| *g |= a);
+            }
+            if g.0 == own.0 {
+                break;
+            }
+            own = g;
+            for r in &rel {
+                if r.k < W_PLUS_W {
+                    let (a, b) = (and(&own, &self.rows[r.z as usize]), and(&own, &self.rows[r.y as usize]));
+                    self.relax(r.y as u16, a);
+                    self.relax(r.z as u16, b);
+                } else {
+                    self.relax(r.z as u16, own);
+                }
+            }
+            if self.queue.is_empty() {
+                break;
+            }
+            self.spread();
+        }
+        self.trying = false;
+        self.rel = rel;
+        if self.trail.is_empty() {
+            return false;
+        }
+        let before = self.droppable;
+        self.count_droppable();
+        let more = (0..before.0.len()).any(|i| self.droppable.0[i] & !before.0[i] != 0);
+        self.droppable = before;
+        while let Some((y, old)) = self.trail.pop() {
+            self.rows[y as usize] = old;
+        }
+        more
     }
     /// Updates the rows for `new` values already linked into V.
     fn rows_extend(&mut self, new: &[u32]) {

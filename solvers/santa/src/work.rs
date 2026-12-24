@@ -24,9 +24,11 @@ struct Plan {
     deadline: f64,
     base: f64,
     longest: f64,
+    /// Stop once every puzzle has this many finished runs.
+    rounds: usize,
     kind: String,
     hot: Option<f64>,
-    trace: bool,
+    params: Params,
 }
 
 pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), String> {
@@ -35,9 +37,20 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
         deadline: args.need("max-seconds")?.parse().map_err(|_| "--max-seconds: not a number")?,
         base: args.num("base", 60.0)?,
         longest: args.num("longest", 7200.0)?,
+        rounds: args.num("rounds", 1e9)? as usize,
         kind: args.get("kind").unwrap_or("mix").into(),
         hot: args.get("hot").map(|_| args.num("hot", 1.0)).transpose()?,
-        trace: args.get("trace").is_some(),
+        params: {
+            let d = Params::default();
+            Params {
+                cold: args.num("cold", d.cold)?,
+                rebuild: args.num("rebuild", d.rebuild)?,
+                shrink: args.num("shrink", d.shrink)?,
+                keep: args.num("keep", d.keep as f64)? as usize,
+                trace: args.get("trace").is_some(),
+                ..d
+            }
+        },
     };
     let done = store.rounds();
     let mut order: Vec<usize> = (0..puzzles.len()).collect();
@@ -59,7 +72,7 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
             let mut rng = Rng::new(now ^ (k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let work = move || {
                 while t0.elapsed().as_secs_f64() < plan.deadline {
-                    let Some((i, round)) = queue.lock().unwrap().take() else { return };
+                    let Some((i, round)) = queue.lock().unwrap().take(plan.rounds) else { return };
                     let finished = one_run(&puzzles[i], round, store, plan, t0, &mut rng);
                     let mut q = queue.lock().unwrap();
                     q.busy[i] = false;
@@ -75,8 +88,8 @@ pub fn solve(puzzles: &[Puzzle], store: &Store, args: &Args) -> Result<(), Strin
 
 impl Queue {
     /// The puzzle with the fewest finished runs that nobody works on; one that was broken off goes first.
-    fn take(&mut self) -> Option<(usize, usize)> {
-        let waiting = self.order.iter().filter(|&&i| !self.busy[i]);
+    fn take(&mut self, rounds: usize) -> Option<(usize, usize)> {
+        let waiting = self.order.iter().filter(|&&i| !self.busy[i] && self.rounds[i] < rounds);
         let i = *waiting.min_by_key(|&&i| if self.broken_off[i] { 0 } else { self.rounds[i] + 1 })?;
         self.broken_off[i] = false;
         self.busy[i] = true;
@@ -105,7 +118,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     });
     let mut a = Anneal::new(p, &run.values, run.seed ^ run.done.to_bits());
     let hot = plan.hot.unwrap_or(if run.kind == "reheat" { 0.3 } else { 1.0 });
-    let q = Params { seconds: run.seconds, hot, trace: plan.trace, ..Default::default() };
+    let q = Params { seconds: run.seconds, hot, ..plan.params.clone() };
     let mut offered = usize::MAX;
     let finished = a.cool(&q, run.done, &mut |a, done| {
         if a.best_len() < offered {
@@ -131,7 +144,7 @@ fn one_run(p: &Puzzle, round: usize, store: &Store, plan: &Plan, t0: Instant, rn
     let ended = len(Some(end).filter(|&e| e != usize::MAX));
     let line = format!("{now},{},{},{},{},{:.1},{},{ended},{},{gain}", p.id, p.family(), run.kind, run.seed, run.seconds, run.start, len(before));
     println!("{line}");
-    if plan.trace {
+    if plan.params.trace {
         println!("   {:?}", a.stats);
     }
     if let Err(e) = store.log(&line) {
