@@ -50,6 +50,18 @@ python main.py original show
 After that the agent proposes `use_original` runs (original rows appended to each training fold, never to
 validation) and the `original_target_stats` features.
 
+### Competitions that are not trained here
+
+- **Code competitions** (notebook-only): if the models do not train in this repo, start with
+  `start -c <slug> --kind notebook --metric NAME` (or `--direction`). Then `notebook build`, `notebook push`,
+  `notebook wait`, and `submit prepare --exp-id N` with the experiment id that `wait` prints.
+- **Exactly scored optimization competitions**: `start -c <slug> --kind exact --direction minimize --verifier
+  solvers.NAME.verify:verify`, then `solver register --name NAME --file FILE` for each better solution. `verify(path)`
+  returns the exact score or raises.
+
+README ("Code competitions", "Exactly scored competitions") has the details. Skip sections 2 and 3 for these; `status`
+lists candidates, and `loop --no-propose --keep-alive` runs the autosubmit checks if the user has authorized them.
+
 ## 2. Baselines
 
 ```sh
@@ -120,5 +132,9 @@ not rephrase a command to dodge that prompt.
   CV and holdout score, and run `python main.py submit approve --id N --user-confirmed` only after the user
   says yes to that id in their own words. `--user-confirmed` only works inside a cloud session. Never call
   `kaggle competitions submit` directly.
+- **Pushing a notebook** uploads the user's code to Kaggle, so it needs the same go-ahead as submitting. The user runs
+  `notebook push --name NAME` in a terminal; `--autonomous` works only where the user has enabled autosubmit. Notebooks
+  are always private: never upload one another way. Give `--cv-score` only a score you really measured, and declare with
+  `--requires` what the user's own datasets contain.
 - **Autosubmit, rule decisions, approving feature code, validation reset, cleanup.** Ask first, every time.
 - Never join competitions or accept rules for the user; that happens on kaggle.com.

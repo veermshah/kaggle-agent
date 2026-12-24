@@ -213,6 +213,8 @@ Everything an agent needs is a CLI command with JSON output:
 | propose | `exp propose --spec '{"model":"xgb","params":{"max_depth":4},"features":["count_encoding"]}' --hypothesis "..."` |
 | run | `exp run --id N`, `loop`, `resume`, `stop` |
 | select / submit | `promote --id N`, `submit prepare --exp-id N` (approval stays with a human) |
+| solver results | `solver register --name NAME --file FILE` |
+| code competitions | `notebook build`, `push`, `wait`, `list` (refused for headless research agents) |
 
 Specs are declarative and validated: known model families, feature recipes and scalar parameters only.
 For new feature ideas, an agent can write `workspaces/<slug>/custom_features/<name>.py` defining
@@ -337,8 +339,58 @@ when nothing in it looks like a path, token, name, column, code identifier or mo
   submissions and one slot free until 18:00 UTC, and relaxes both as midnight or the deadline approaches. Models that
   find the budget spent go out the next day. Models you rejected or have pending are never sent. Override any
   `autosubmit:` default from `config/defaults.yaml` in the competition's `competition.yaml`.
-- Code competitions, disabled submissions, or not having joined the competition block API submission.
+- Disabled submissions or not having joined the competition block API submission. A code competition accepts only
+  notebooks, any other competition only files (next two sections).
   Simulated submissions (local data source) are labelled as simulated and never touch Kaggle.
+
+### Code competitions (notebook-only)
+
+For these, Kaggle reruns your notebook on the hidden test set. The agent handles them with private, offline notebooks:
+
+```sh
+python main.py start -c SLUG --kind notebook --metric roc_auc   # or a normal `start` if the models train here
+python main.py notebook build --name my-model --script infer.py --gpu --dataset ME/my-weights --cv-score 0.81
+python main.py notebook push --name my-model                    # human-only, or --autonomous (see below)
+python main.py notebook wait --name my-model --minutes 60       # checks the run's output, prints the experiment id
+python main.py submit prepare --exp-id N                        # then the usual approval or autosubmit
+```
+
+- `build` only writes `workspaces/<slug>/notebooks/<name>/kernel/` (the script and `kernel-metadata.json`: private,
+  internet off). There is no option to change either. Datasets and models must already be on Kaggle; nothing is uploaded for you.
+- `push` uploads your code, so it needs what a submission needs: your confirmation in a terminal, or `--autonomous`
+  with `autosubmit` enabled and `automated_submissions` allowed. It refuses a folder edited after `build` and a name you
+  already use on Kaggle.
+- Other people's datasets and notebooks need `external_data` and `pretrained_models` allowed (which of the two they
+  hold cannot be seen), their models `pretrained_models`. Declare what your own datasets contain with `--requires`.
+- `wait` accepts a run only if Kaggle confirms that the notebook is private and still at the pushed version, and its
+  output has the sample submission's columns, ids and types. The submission names that exact version. If
+  the upload's outcome is unknown the notebook is `uncertain` and has to be pushed again.
+- Local CV comes from `--exp-id` (a model trained here) or `--cv-score` (your own measurement, taken as you give it).
+  Without one, autosubmit leaves the notebook to you. Duplicates are judged by code and settings, because the
+  output covers only the few visible test rows.
+
+### Exactly scored competitions (solvers)
+
+In optimization competitions a program in `solvers/<name>/` searches for a solution, and its score can be computed
+locally without error. The agent does not run the solver; it takes the file it wrote:
+
+```sh
+python main.py start -c SLUG --kind exact --direction minimize --verifier solvers.NAME.verify:verify
+python main.py solver register --name NAME --file path/to/submission.csv
+python main.py submit prepare --exp-id N                        # or let autosubmit take it
+python main.py loop --no-propose --keep-alive                   # runs the authorized autosubmit checks
+```
+
+The interface a solver plugs into is one function, `verify(path: str) -> float`: return the exact competition score of
+the file, or raise if anything is invalid. A command works too: `--verifier "python solvers/NAME/verify.py {file}"`
+must exit with 0 and print `{"score": 123.4}` as its last line. It runs from the repository root in its own process, without
+credentials, for at most 900 s (`external.timeout` in `competition.yaml`); `KAGGLE_AGENT_DATA_DIR`, or `{data}` in a
+command, is the folder with the competition's files.
+
+The verified copy becomes an experiment with its score, visible in `status` and `exp leaderboard`. It is verified again
+before it is queued. Autosubmit sends it only if it beats every score submitted so far, by hand included; any
+real improvement counts unless you set `--min-improvement`. If Kaggle's score of the latest submission differs from
+the verifier's, autosubmit stops until you have looked at it.
 
 ## Competition rules and safety
 
@@ -385,7 +437,8 @@ evaluation/            metrics registry, validation schemes
 models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF), vision (PyTorch)
 experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
-submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy
+submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy,
+                       notebooks for code competitions, verified solver results
 tracking/              SQLite store, Markdown report
 publishing/            live snapshot for the public site (docs/live-snapshot.md) and the loop that posts it
 dashboard/             Streamlit app
@@ -436,4 +489,5 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   auto-detect image competitions and the heuristic agent does not propose vision experiments yet.
   NLP has only the adapter interface.
 - Kaggle rule text cannot be read through the API, so rule decisions are yours to record.
-- Code competitions (notebook-only submission) are detected and blocked, not automated.
+- Code competitions: datasets and models a notebook needs must be uploaded by you, and a running notebook is only
+  followed while `notebook wait` runs.
