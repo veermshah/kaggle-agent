@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import psutil
+
 from agents.base import build_context, loop_settings
 from agents.command import make_agent
 from core.proc import PidLock, kill_tree, spawn_worker
@@ -293,6 +295,12 @@ class Scheduler:
         path = stop_file(self.ws)
         return path.read_text().strip() or "graceful" if path.exists() else None
 
+    def _drop_old_stop(self) -> None:
+        """Forget a stop meant for an earlier daemon, but keep one sent while this process was still starting."""
+        path = stop_file(self.ws)
+        if path.exists() and path.stat().st_mtime < psutil.Process().create_time():
+            path.unlink(missing_ok=True)
+
     def shutdown_workers(self, reason: str) -> None:
         for exp_id, r in list(self.running.items()):
             kill_tree(r.proc.pid)
@@ -304,7 +312,7 @@ class Scheduler:
     def run(self) -> dict[str, Any]:
         if not self.lock.acquire():
             raise ExperimentError(f"A daemon is already running for {self.ws.slug} (PID {self.lock.owner()})")
-        stop_file(self.ws).unlink(missing_ok=True)
+        self._drop_old_stop()
         recovered = recover_stale(self.ws, self.tracker, int(self.loop["max_attempts"]))
         best = self.tracker.best_experiment(self.ws.slug, self.ws.load_validation()["version"],
                                             self.config["direction"])
