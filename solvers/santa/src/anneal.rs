@@ -29,7 +29,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { seconds: 10.0, hot: 1.0, cold: 0.01, rebuild: 0.5, shrink: 0.03, keep: 200, trace: false }
+        Params { seconds: 10.0, hot: 3.0, cold: 0.01, rebuild: 0.6, shrink: 0.03, keep: 200, trace: false }
     }
 }
 
@@ -59,12 +59,14 @@ pub struct Anneal<'a> {
     inside: Vec<bool>,
     kv: Vec<Dv>,
     pub stats: Stats,
+    /// How often a drop chooses the worse connected of two spares.
+    pub choosy: f64,
 }
 
 impl<'a> Anneal<'a> {
     pub fn new(p: &'a Puzzle, values: &[u64], seed: u64) -> Self {
         let s = State::new(p, values);
-        Anneal { s, rng: Rng::new(seed), best: None, unplaced: vec![], near: Near::default(), cone: vec![], inside: vec![], kv: vec![], stats: Stats::default() }
+        Anneal { s, rng: Rng::new(seed), best: None, unplaced: vec![], near: Near::default(), cone: vec![], inside: vec![], kv: vec![], stats: Stats::default(), choosy: 0.5 }
     }
     pub fn best_len(&self) -> usize {
         self.best.as_ref().map_or(usize::MAX, |b| b.0.len())
@@ -112,7 +114,13 @@ impl<'a> Anneal<'a> {
     fn event(&mut self, spares: f64) {
         let n = self.s.spares();
         if self.rng.unit() * (spares + n as f64) >= spares {
-            let x = self.s.pick_spare(n, &mut self.rng);
+            let mut x = self.s.pick_spare(n, &mut self.rng);
+            if n > 1 && self.rng.unit() < self.choosy {
+                let y = self.s.pick_spare(n, &mut self.rng);
+                if self.s.inc[y as usize].len() < self.s.inc[x as usize].len() {
+                    x = y;
+                }
+            }
             self.s.remove(x);
             self.stats.drops += 1;
             return;
@@ -288,7 +296,12 @@ mod tests {
     fn bookkeeping_survives_random_moves() {
         let p = puzzle();
         let v = construct(&p, 0.0, 0.0, &mut Rng::new(1));
-        let mut a = Anneal::new(&p, &v, 3);
+        for seed in 0..4 {
+            random_moves(&p, &v, seed);
+        }
+    }
+    fn random_moves(p: &Puzzle, v: &[u64], seed: u64) {
+        let mut a = Anneal::new(p, v, seed);
         a.s.check().unwrap();
         for i in 0..20_000 {
             let spares = [3.0, 0.3][i / 2000 % 2];
@@ -297,7 +310,7 @@ mod tests {
             } else {
                 a.event(spares);
             }
-            if i % 100 == 0 {
+            if i % 20 == 0 {
                 let w = a.s.pairs.cand[a.rng.below(a.s.pairs.cand.len().max(1))];
                 a.s.spares();
                 if a.s.look(w) == NONE && w != 1 {

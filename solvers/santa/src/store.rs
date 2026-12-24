@@ -131,7 +131,7 @@ impl Store {
 }
 
 /// The programs in a CSV (not verified) or the valid ones in a state directory.
-fn programs<'a>(puzzles: &'a [Puzzle], from: &Path) -> io::Result<Vec<(&'a Puzzle, Program)>> {
+pub fn programs<'a>(puzzles: &'a [Puzzle], from: &Path) -> io::Result<Vec<(&'a Puzzle, Program)>> {
     if from.is_dir() {
         let other = Store { dir: from.into() };
         return Ok(puzzles.iter().filter_map(|p| Some((p, other.best(p)?))).collect());

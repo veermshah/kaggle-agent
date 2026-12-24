@@ -536,15 +536,11 @@ impl<'a> State<'a> {
         let and = |a: &Row, b: &Row| Row(std::array::from_fn(|i| a.0[i] & b.0[i]));
         let mut own = Row::EMPTY;
         loop {
-            let mut g = own;
             for r in rel.iter().filter(|r| r.k < W_PLUS_W) {
                 let a = and(&self.rows[r.y as usize], &self.rows[r.z as usize]);
-                g.0.iter_mut().zip(a.0).for_each(|(g, a)| *g |= a);
+                own.0.iter_mut().zip(a.0).for_each(|(o, a)| *o |= a);
             }
-            if g.0 == own.0 {
-                break;
-            }
-            own = g;
+            // Also when `w` itself gained nothing: its partners may have.
             for r in &rel {
                 if r.k < W_PLUS_W {
                     let (a, b) = (and(&own, &self.rows[r.z as usize]), and(&own, &self.rows[r.y as usize]));
