@@ -487,6 +487,14 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   `n_pairs`, `te_smoothing`, `glm_c` / `glm_alpha`, `pairs_to_trees`, `n_inner`, and `early_stopping: false` for a
   fixed `n_estimators`. When interactions dominate, raise `num_leaves` or stay with a normal GBDT.
 
+- The `gpt2row` family (binary targets) fine-tunes GPT-2 small to read a row as text, label first, and scores
+  log P(row | 1) - log P(row | 0). It uses pretrained weights, so the rules must allow `pretrained_models`; the first run
+  downloads them (550 MB) to `~/.cache/kaggle-agent` (or `KAGGLE_AGENT_MODEL_CACHE`). With `use_original` it first trains
+  on the registered original dataset; that stage is cached there too and shared by all folds and seeds. The seed also
+  sets the order in which columns are read, so seeds are worth averaging or stacking. It takes about 50 minutes per
+  500k-row fold with 27 columns on an RTX 5070 Ti shared with another job, and needs 4 GB of GPU memory. The heuristic agent
+  never starts it by itself. Finished folds survive an interruption, a fold in progress starts over with all its seeds,
+  so queue one experiment per seed instead of a large `n_seeds`.
 - Ensemble spec fields: `members` (used exactly as listed) or `top_k` for an automatic, family-diverse pick;
   `max_corr` (0.9999, automatic picks only); `method` `hill_climb`, `mean`, `rank_mean` or `stack`; `space` `prob`,
   `logit` or `rank`; `allow_negative` for small negative hill-climbing weights in logit space. `stack` is a logistic
