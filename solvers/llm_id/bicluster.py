@@ -9,7 +9,7 @@ The files hold a LoRA, sixteen norms, two heads and a meta.json, but no code. Th
   `plain` reads that vector, `centered` reads it minus the cluster mean, times sqrt(k / (k - 1)).
 
 A wrong forward pass here does not crash, it only scores worse. So `check` reads passages of train.csv, which the readers were trained
-on, once properly and once with each of MISTAKES: the proper reading must win clearly. Scores on train.csv mean nothing else.
+on, once properly and once with each of MISTAKES, and `judge` compares the losses. Scores on train.csv mean nothing else.
 
   python -m solvers.llm_id.bicluster check --reader DIR --base DIR --train train.csv
   python -m solvers.llm_id.bicluster read --reader DIR --base DIR --texts passages.parquet --out scores.npz   (our own readers too)
@@ -219,20 +219,33 @@ def mistake(name, model, tokens):
         reader.collate, model.interleave = real, False
 
 
+def judge(losses, z=2.0):
+    """Refuse a reader by its losses per passage. Every mistake must lose by more than chance (z standard errors of the paired difference).
+    Reading one token before the <eos> is the exception: without a causal mask both have seen everything, so a tie says nothing there
+    (Gemma: 0.515 against 0.528, in the layout its public notebook uses too), and only a clear win of the mistake counts."""
+    for name, loss in losses.items():
+        if name == "proper":
+            continue
+        d = loss - losses["proper"]
+        gap, se = d.mean(), d.std(ddof=1) / np.sqrt(len(d))
+        if gap < -z * se or (gap <= z * se and not name.startswith("last token")):
+            raise RuntimeError(f"do not trust this reader: with the mistake {name!r} its loss changes by only {gap:+.4f} (standard error {se:.4f})")
+
+
 def check(model, tokens, groups, y, cfg, log=say):
     """Accuracy and loss on passages the reader was trained on: read properly, then with each mistake."""
     reader.check_joint(model, tokens)
     rows = np.array([r for g in groups for r in g])
-    out = {}
+    out, losses = {}, {}
     for name in ("proper", *MISTAKES):
         with mistake(name, model, tokens):
             plain, centred, multi = reader.predict(model, tokens, groups, cfg)
         z = reader.combine(plain, centred, multi, cfg.centred_weight)
+        losses[name] = -z[rows, y[rows]]
         out[name] = {"accuracy": round(float((z[rows].argmax(1) == y[rows]).mean()), 4), "plain": round(float((plain[rows].argmax(1) == y[rows]).mean()), 4),
-                     "loss": round(float(-z[rows, y[rows]].mean()), 4)}
+                     "loss": round(float(losses[name].mean()), 4)}
         log(f"  {name:24s} {out[name]}")
-    if min(v["loss"] for k, v in out.items() if k != "proper") <= out["proper"]["loss"]:
-        raise RuntimeError("a wrong reading scores better than the proper one: do not trust this reader")
+    judge(losses)
     return out
 
 

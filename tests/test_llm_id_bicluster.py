@@ -141,6 +141,22 @@ def test_every_wrong_reading_changes_the_scores(tmp_path):
     assert np.array_equal(reader.predict(model, tokens, GROUPS, cfg)[0], right)       # and leaves nothing behind
 
 
+def test_the_check_tells_a_fault_from_a_near_tie():
+    """Next-door tokens say almost the same without a causal mask, so that one mistake may tie; every other must lose clearly."""
+    from solvers.llm_id import bicluster
+    rng = np.random.RandomState(0)
+    proper = rng.gamma(1, 0.5, 600)
+    worse = {name: proper + 0.3 + rng.normal(0, 0.5, 600) for name in bicluster.MISTAKES}
+    near = "last token, not <eos>"
+    bicluster.judge({"proper": proper, **worse})
+    bicluster.judge({"proper": proper, **worse, near: proper - 0.01 + rng.normal(0, 0.3, 600)})          # better, but only by luck
+    with pytest.raises(RuntimeError, match="last token"):
+        bicluster.judge({"proper": proper, **worse, near: proper - 0.1 + rng.normal(0, 0.3, 600)})       # clearly better: a real fault
+    for name in set(bicluster.MISTAKES) - {near}:
+        with pytest.raises(RuntimeError, match=name):
+            bicluster.judge({"proper": proper, **worse, name: proper + 0.01 + rng.normal(0, 0.3, 600)})  # a tie is already a fault
+
+
 def test_a_checkpoint_that_does_not_fit_is_refused(tmp_path):
     from solvers.llm_id import bicluster
     from safetensors.torch import load_file, save_file
