@@ -96,7 +96,8 @@ def main(argv=None):
         oof = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
     else:
         oof = member_oof(texts, y, prompts, folds, a.threads, load(a.pool, a.pool_per_model) if a.pool else None)
-        np.savez_compressed(out / "oof.npz", ids=ids, folds=folds, y=y, **{"m_" + k: v.astype(np.float32) for k, v in oof.items()})
+        np.savez_compressed(out / "oof.npz", ids=ids, folds=folds, y=y, pool_per_model=a.pool_per_model if a.pool else 0,
+                            **{"m_" + k: v.astype(np.float32) for k, v in oof.items()})
     for path in a.extra:
         oof[Path(path).stem] = load_extra(path, ids)
     res = {"members": {k: round(balanced_accuracy(y, v.argmax(1)), 4) for k, v in oof.items()}}

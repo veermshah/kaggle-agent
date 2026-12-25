@@ -309,3 +309,69 @@ def test_estimates_fit_their_machines():
     from solvers.llm_id import reader
     for r in reader.estimate():
         assert r["memory_gib"] < r["fits_gib"], r
+
+
+def _notebook_inputs(tmp_path, data):
+    """What Kaggle would mount: our packed files, the competition's files and one base model, each somewhere under input/."""
+    from solvers.llm_id import pack
+
+    adapter = tmp_path / "trained" / "final"
+    adapter.mkdir(parents=True)
+    (adapter / "adapter.safetensors").write_bytes(b"weights")
+    (adapter / "meta.json").write_text(json.dumps({"config": {"name": "r8", "base": "Org/Big-8B-Base"}}))
+    np.savez(tmp_path / "r8.npz", ids=data.id.to_numpy(str), logp=np.zeros((len(data), K)))
+    np.savez(tmp_path / "oof.npz", ids=data.id.to_numpy(str))
+    pd.DataFrame({"text": [f"t{i}" for i in range(72)], "model": LABELS * 4, "prompt_group": "g"}).to_parquet(tmp_path / "pool.parquet")
+    inputs = tmp_path / "input"
+    pack.pack(inputs / "datasets" / "me" / "assets", tmp_path / "oof.npz", tmp_path / "pool.parquet", 2,
+              [("r8", adapter, "8b-base", tmp_path / "r8.npz")])
+    comp = inputs / "competitions" / "name-that-llm"
+    comp.mkdir(parents=True)
+    data.to_csv(comp / "train.csv", index=False)
+    data[["id", "text"]].head(5).to_csv(comp / "test.csv", index=False)
+    model = inputs / "models" / "org" / "big" / "8b-base" / "1"
+    model.mkdir(parents=True)
+    (model / "config.json").write_text("{}")
+    return inputs
+
+
+def test_pack_holds_only_what_the_notebook_needs(tmp_path, data):
+    assets = _notebook_inputs(tmp_path, data) / "datasets" / "me" / "assets"
+    small = pd.read_parquet(assets / "pool.parquet")
+    assert list(small.columns) == ["text", "model"] and (small.model.value_counts() == 2).all()
+    assert (assets / "code" / "solvers" / "llm_id" / "infer.py").exists()
+    assert not list(assets.rglob("__pycache__")) and not list(assets.rglob("train.csv"))
+
+
+def test_notebook_finds_its_inputs_wherever_they_are_mounted(tmp_path, data):
+    from solvers.llm_id import kaggle_notebook as nb
+
+    inputs = _notebook_inputs(tmp_path, data)
+    for folder in ("8b", "4b-base"):                          # other variations of the same model must not be picked up
+        (inputs / "models" / "org" / "big" / folder / "1").mkdir(parents=True)
+        (inputs / "models" / "org" / "big" / folder / "1" / "config.json").write_text("{}")
+    code, args = nb.command(inputs, tmp_path / "submission.parquet", hours=8)
+    assert (code / "solvers" / "llm_id" / "infer.py").exists()
+    adapter, base, oof = args[args.index("--reader") + 1].split("=", 1)[1].split(";")
+    assert base.replace("\\", "/").endswith("org/big/8b-base/1") and adapter.endswith("r8") and oof.endswith("r8.npz")
+    assert args[args.index("--test") + 1].endswith("test.csv")
+
+
+def test_notebook_leaves_out_a_reader_without_base_weights(tmp_path, data):
+    import shutil
+
+    from solvers.llm_id import kaggle_notebook as nb
+
+    inputs = _notebook_inputs(tmp_path, data)
+    shutil.rmtree(inputs / "models")
+    assert "--reader" not in nb.command(inputs, tmp_path / "submission.parquet", hours=8)[1]
+
+
+def test_pool_size_travels_with_the_scores_it_produced(tmp_path):
+    np.savez(tmp_path / "old.npz", ids=["a"])
+    np.savez(tmp_path / "new.npz", ids=["a"], pool_per_model=4000)
+    old, new = np.load(tmp_path / "old.npz"), np.load(tmp_path / "new.npz")
+    assert pool.pool_size(new) == 4000 == pool.pool_size(new, 4000) and pool.pool_size(old, 1000) == 1000
+    for z, given in ((new, 1000), (old, 0)):
+        with pytest.raises(SystemExit):
+            pool.pool_size(z, given)

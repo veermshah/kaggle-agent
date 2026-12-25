@@ -104,8 +104,13 @@ blend for the members that finished.
 
 `reader verify` repeats fold 0 with 4 bits and fp16 and compares it with the saved scores; the queue does this for every reader.
 
-Attach as private datasets: this package, wheels for `bitsandbytes`, adapters, OOF files, the pool; base weights from Kaggle Models. T4 has no bf16, so the
-notebook uses fp16.
+`pack.py` collects our side of it in one local folder (code, adapters, out-of-fold scores, the pool cut to the passages used, the
+`bitsandbytes` wheel) and uploads nothing. `kaggle_notebook.py` is the script for `notebook build`: it finds that folder, the
+competition files and Kaggle's own copy of the base weights (`qwen-lm/qwen-3/Transformers/8b-base/1`, `14b-base/1`) by content,
+installs the wheel and starts `infer.py`. T4 has no bf16, so the notebook uses fp16.
+
+**Trap found in a rehearsal on fold 0:** the pool n-gram member must train on as many pool passages per model as its
+out-of-fold scores did (4,000). `infer.py` used 1,000: no error, 0.467 instead of 0.500 without a reader. The number now travels inside `oof.npz`.
 
 ## Models
 

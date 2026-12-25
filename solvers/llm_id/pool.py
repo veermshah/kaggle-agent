@@ -113,6 +113,19 @@ def load(path, per_model, seed=0):
     return p["text"].tolist(), encode(p["model"])
 
 
+def pool_size(saved, given=0):
+    """Pool passages per model behind the out-of-fold scores in `saved` (an open oof.npz).
+
+    The notebook must train the n-gram member on the same number. With another one it still runs, but the blend weights no
+    longer fit the member: 1,000 instead of 4,000 cost 3 points on fold 0 without any error."""
+    known = int(saved["pool_per_model"]) if "pool_per_model" in saved.files else 0
+    if known and given and known != given:
+        raise SystemExit(f"the out-of-fold scores used {known} pool passages per model, not {given}")
+    if not (known or given):
+        raise SystemExit("this oof.npz does not say how many pool passages per model it used: pass --pool-per-model")
+    return known or given
+
+
 def from_claude_api(path):
     """kaanefekeles/ntl-claude-api-generations in the Open Pool's columns."""
     d = pd.read_parquet(path, columns=["model", "text", "prompt_id", "stage", "api_model", "stop_reason"])

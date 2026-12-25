@@ -19,7 +19,7 @@ import pandas as pd
 
 from . import members
 from .labels import LABELS, encode
-from .pool import load
+from .pool import load, pool_size
 from .stack import Blend
 
 
@@ -65,7 +65,7 @@ def main(argv=None):
     p.add_argument("--test", required=True)
     p.add_argument("--oof")
     p.add_argument("--pool", help="pool parquet, when oof.npz has a pool_ngram member")
-    p.add_argument("--pool-per-model", type=int, default=1000)
+    p.add_argument("--pool-per-model", type=int, default=0, help="only for an oof.npz that does not record it")
     p.add_argument("--reader", action="append", default=[], metavar="NAME=ADAPTER;BASE;OOF")
     p.add_argument("--out", default="submission.parquet")
     p.add_argument("--hours", type=float, default=8.0)
@@ -84,10 +84,11 @@ def main(argv=None):
     z = np.load(a.oof)
     assert (z["ids"].astype(str) == d.id.to_numpy(str)).all(), "OOF scores belong to another train.csv"
     oof = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
+    per_model = pool_size(z, a.pool_per_model) if a.pool and "pool_ngram" in oof else 0
     scores = members.fit_predict(d.text.to_numpy(object), y, texts, a.threads)
     write_submission(test.id, np.array(LABELS)[blend(oof, y, scores).argmax(1)], a.out)
     if a.pool and "pool_ngram" in oof:
-        scores["pool_ngram"] = members.pool_ngram(d.text.to_numpy(object), y, texts, *load(a.pool, a.pool_per_model))
+        scores["pool_ngram"] = members.pool_ngram(d.text.to_numpy(object), y, texts, *load(a.pool, per_model))
         write_submission(test.id, np.array(LABELS)[blend(oof, y, scores).argmax(1)], a.out)
     print(f"stylometry done at {time.time() - t0:.0f} s", flush=True)
     for spec in a.reader:
