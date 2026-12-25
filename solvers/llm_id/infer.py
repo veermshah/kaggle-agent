@@ -38,8 +38,8 @@ def blend(oof, y, test_scores, l2=0.003):
     return Blend(l2).fit({n: oof[n] for n in names}, y).predict({n: test_scores[n] for n in names})
 
 
-def read_one(adapter, base, test_csv, out, dtype="float16"):
-    """Run one reader over the test set (own process). Large 4-bit models are spread over both cards."""
+def read_one(adapter, base, test_csv, out, dtype="float16", alone=False):
+    """Run one reader over the test set (own process); alone: every passage by itself. Large 4-bit models are spread over both cards."""
     import torch
 
     from . import bicluster, reader
@@ -55,7 +55,7 @@ def read_one(adapter, base, test_csv, out, dtype="float16"):
     model, tokens, cfg = (bicluster.load_ours if ours else bicluster.load)(
         adapter, texts, "cuda" if cuda else "cpu", base, quant="nf4" if cuda else "none", dtype=getattr(torch, dtype) if cuda else None,
         device_map="auto" if cuda and layers >= 40 and torch.cuda.device_count() > 1 else None, pack_tokens=1536)
-    groups = group_passages(texts, max_size=cfg.max_group) if cfg.mode == "joint" else [[i] for i in range(len(t))]
+    groups = group_passages(texts, max_size=cfg.max_group) if cfg.mode == "joint" and not alone else [[i] for i in range(len(t))]
     np.save(out, reader.combine(*reader.predict(model, tokens, groups, cfg), cfg.centred_weight))
 
 
@@ -70,10 +70,11 @@ def main(argv=None):
     p.add_argument("--out", default="submission.parquet")
     p.add_argument("--hours", type=float, default=8.0)
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--alone", action="store_true", help="never compare test passages with each other, should the host rule it out")
     p.add_argument("--read-one", nargs=3, metavar=("ADAPTER", "BASE", "OUT"), help="internal: run a single reader")
     a = p.parse_args(argv)
     if a.read_one:
-        read_one(a.read_one[0], a.read_one[1], a.test, a.read_one[2])
+        read_one(a.read_one[0], a.read_one[1], a.test, a.read_one[2], alone=a.alone)
         return
     t0 = time.time()
     test = pd.read_csv(a.test)
@@ -100,7 +101,7 @@ def main(argv=None):
             continue
         out = Path(a.out).resolve().parent / f"_{name}.npy"
         try:
-            subprocess.run([sys.executable, "-m", "solvers.llm_id.infer", "--test", a.test, "--read-one", adapter, base, str(out)],
+            subprocess.run([sys.executable, "-m", "solvers.llm_id.infer", "--test", a.test, "--read-one", adapter, base, str(out), *["--alone"] * a.alone],
                            check=True, timeout=left)
             from .baseline import load_extra
             oof[name], scores[name] = load_extra(oof_file, d.id.to_numpy(str)), np.load(out)

@@ -217,3 +217,6 @@ def test_the_notebook_reads_every_kind_of_reader_in_its_own_layout(tmp_path, mon
     want = reader.combine(*reader.predict(model, tokens, group_passages(TEXTS), cfg), cfg.centred_weight)
     infer.read_one(tmp_path / "r", None, tmp_path / "test.csv", tmp_path / "out.npy")
     assert np.allclose(np.load(tmp_path / "out.npy"), want, atol=1e-4)
+    monkeypatch.setattr("solvers.llm_id.grouping.group_passages", lambda *a, **k: pytest.fail("passages were compared"))
+    infer.read_one(tmp_path / "r", None, tmp_path / "test.csv", tmp_path / "alone.npy", alone=True)
+    assert np.allclose(np.load(tmp_path / "alone.npy"), reader.predict(model, tokens, [[i] for i in range(6)], cfg)[0], atol=1e-4)

@@ -13,6 +13,7 @@ prompts, no prompt ids. Metric: balanced accuracy. Offline notebook, 9 hours. En
 | `pool.py` | filters public passage datasets into a training pool |
 | `grouping.py` | guesses which passages answer the same prompt |
 | `reader.py` | fine-tunes an open-weights model: public pool first, then the competition folds |
+| `bicluster.py` | loads the published bi-cluster readers, checks the forward pass, trains them further |
 | `baseline.py`, `infer.py` | cross-validation report; offline submission |
 | `run_queue.py` | runs every reader on the DGX Spark, unattended and resumable |
 
@@ -24,6 +25,15 @@ python -m solvers.llm_id.baseline cv --train train.csv --out DIR --pool pool.par
 python -m solvers.llm_id.reader bench --preset spark-qwen14b                              # measure first
 python -m solvers.llm_id.reader run --preset spark-qwen14b --train train.csv --pool pool.parquet --out RUN
 python -m solvers.llm_id.baseline cv --train train.csv --out DIR --reuse --extra RUN/qwen14b_joint.npz
+```
+
+Published readers (`stupidxie/ntl-v24-assets`, CC0) and training in their layout:
+
+```sh
+python -m solvers.llm_id.bicluster check --reader DIR --base DIR --train train.csv            # is the forward pass right?
+python -m solvers.llm_id.bicluster read --reader DIR --base DIR --texts fresh.parquet --out scores.npz
+python -m solvers.llm_id.bicluster continue --reader DIR --base DIR --pool pool.parquet --train train.csv --out DIR
+python -m solvers.llm_id.reader run --preset spark-cluster-qwen14b --train train.csv --pool pool.parquet --out RUN
 ```
 
 DGX Spark, everything in one go (about 30 hours by estimate): `python llm/code/solvers/llm_id/run_queue.py`, see its docstring.
@@ -46,8 +56,20 @@ Readers, fine-tuned on the DGX Spark (pool first, then the folds; learning rates
 |---|---|
 | Blend on the Spark without a reader | 0.503 |
 | Qwen3-8B alone (4.0 h) | 0.595 (95% interval 0.577 to 0.613) |
-| Blend with Qwen3-8B | **0.622** (0.604 to 0.638) |
-| Qwen3-8B fold 0 in 4 bits and fp16, as on a T4 | 0.589, saved scores 0.591 |
+| Qwen3-14B alone (6.5 h) | 0.639 (0.622 to 0.659) |
+| Phi-4 alone (6.0 h) | 0.600 (0.581 to 0.620) |
+| Blend with one / two / three readers | 0.622 / 0.648 / **0.650** (0.633 to 0.668) |
+| Fold 0 in 4 bits and fp16 against the saved scores | 8B 0.589 / 0.591, 14B 0.624 / 0.628, Phi-4 0.609 / 0.606 |
+
+Our blend with published out-of-fold scores (`stupidxie/ntl-e11b-audit-oofs`, CC0), stacked on the same folds:
+
+| | |
+|---|---|
+| + Qwen3-Embedding-8B reader (`native_q8`) | 0.693 |
+| + GLM likelihood features (PB115) | 0.737 |
+| + X257 likelihood fusion instead of PB115 | 0.755 |
+| Their full pipeline (public score 0.771), in four test layouts | 0.816 / 0.809 / 0.814 / 0.802 |
+| Our blend added to their full pipeline | no gain (95% interval about -0.005 to +0.004) |
 
 A run with 1e-3 for the heads became unstable after warmup and was stopped.
 
@@ -68,11 +90,49 @@ a simulated strongly uneven one, and the organisers say the mix is uneven and di
 gained in CV and lost on the leaderboard. Readers are therefore scored on sparse groups found by `grouping.py`. (2) Pool rows on training
 prompts inflate CV, so `pool.py` removes them with its own check besides the source's flags.
 
+## Published readers against ours
+
+Their final weights saw all of train.csv, so they are scored on passages dated after their upload (December 4): 6,569 by
+kirderf (707 prompts, December 5 to 21) and 1,076 by coltondowning (90 prompts), both CC0, 12 classes each and 16 together. Fable 5 and
+Qwen3.8-Max are missing. At most 3 answers per prompt, grouped by `grouping.py`, plain argmax over all 18 models. Nothing in these
+sets is in train.csv or our pool. Their pool is not public: the dates rule out the passages, not similar topics.
+
+| Balanced accuracy (95% interval over prompts) | kirderf | coltondowning |
+|---|---|---|
+| Phi-4: theirs / ours | 0.757 / 0.627 | 0.517 / 0.412 |
+| Qwen3-14B: theirs / ours | 0.761 / 0.646 | 0.507 / 0.444 |
+| Mistral-24B in 4 bits: theirs | 0.758 | 0.538 |
+| Three of theirs / three of ours | **0.783** (0.773 to 0.793) / 0.662 | **0.553** (0.523 to 0.587) / 0.428 |
+| Theirs with 10% of ours, difference | -0.001 (-0.004 to +0.001) | -0.010 (-0.019 to -0.002) |
+
+**Is the forward pass right?** 632 training passages, which the readers know; every wrong reading has to lose:
+
+| Accuracy | Phi-4 | Qwen3-14B | Mistral-24B |
+|---|---|---|---|
+| proper | 0.835 | 0.908 | 0.918 |
+| causal mask left on | 0.666 | 0.679 | 0.617 |
+| passages do not see each other | 0.779 | 0.856 | 0.861 |
+| positions restart at each passage | 0.146 | 0.166 | 0.187 |
+| eos and mean blocks interleaved | 0.796 | 0.886 | 0.907 |
+| last token instead of `<eos>` | 0.812 | 0.911 | 0.894 |
+
+The last row barely differs in accuracy for Qwen, but its loss is worse for all three.
+
+**Why theirs are better.** Known from their `meta.json`: all layers instead of our first two thirds; dropout 0.25 to 0.3 on the heads'
+input and none in the LoRA; stage 2 at 1e-5 to 2e-5 (ours 5e-5) with, it seems, three groupings of every passage per epoch; 5% groups with
+a passage of another prompt; two or three runs averaged in weight space. The gap is as wide for passages read alone (Phi-4: 0.667
+against 0.564), so grouping is not the reason. Which of the differences matters is not measured. Not known: their pool and their
+first stage.
+
+**New data they cannot have used in full:** `adisak/name-that-llm-generated-passages-18-models` (CC BY 4.0, December 3): 111,480
+passages, 8,900 prompts with 12 models each on average, served model recorded per row. Our first pool lost all of it because the
+Open Pool copy has no served model. The same pipeline version is listed in their other dataset (`ntl-v20-models`) two days earlier.
+
 ## What moved the public leaderboard
 
 TF-IDF 0.32; LoRA reader 0.54 to 0.56; two-stage training on a public pool 0.59; larger pools 0.65; GLM likelihood features
 0.69 to 0.73; Qwen3.8-27B reader 0.754; joint readers of several answers (Phi-4, Qwen3-14B) 0.764; plus Mistral-24B 0.769.
-Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
+Gemma-4 31B as well 0.773. Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
 made with the same settings as the organisers', and on stronger joint readers.
 
 ## Rules on data
@@ -104,6 +164,18 @@ blend for the members that finished.
 
 `reader verify` repeats fold 0 with 4 bits and fp16 and compares it with the saved scores; the queue does this for every reader.
 
+Plan with the public parts. Times marked * are from public notebooks, the others are estimates:
+
+| Part | Time | Everybody has it? |
+|---|---|---|
+| public 0.773 notebook: lean base, four published readers, GLM and Kimi likelihoods, reviews | up to 5.3 h* | yes |
+| fifth published reader (OLMo-3.1 32B, 4 bits) | about 0.8 h | weights yes, not in that notebook |
+| our continued readers, each in place of the published one | 0 h extra (14B: 16 min* each) | no |
+| our reader from scratch in their layout | about 0.4 h | no |
+
+That is about 6.5 h. Run times on Kaggle vary by hours, so keep the rest free. If grouping by prompt is ruled out, start
+`infer.py` with `--alone`: every passage is then read by itself. The blend weights were fitted on grouped scores.
+
 `pack.py` collects our side of it in one local folder (code, adapters, out-of-fold scores, the pool cut to the passages used, the
 `bitsandbytes` wheel) and uploads nothing. `kaggle_notebook.py` is the script for `notebook build`: it finds that folder, the
 competition files and Kaggle's own copy of the base weights (`qwen-lm/qwen-3/Transformers/8b-base/1`, `14b-base/1`) by content,
@@ -113,6 +185,9 @@ installs the wheel and starts `infer.py`. T4 has no bf16, so the notebook uses f
 out-of-fold scores did (4,000). `infer.py` used 1,000: no error, 0.467 instead of 0.500 without a reader. The number now travels inside `oof.npz`.
 
 ## Models
+
+Published readers: `stupidxie/ntl-v24-assets` version 1 (CC0). Only its safetensors, npz and json files are used, never its binaries.
+The layout was worked out by omerfarukmerey in public notebooks; `bicluster.py` is our own code.
 
 | Repo | Revision | Size | Licence | Layers used |
 |---|---|---|---|---|
