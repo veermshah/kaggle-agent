@@ -40,9 +40,16 @@ On an RTX 5070 Ti (16 GB) use `--preset 5070ti` (Qwen3-14B in 4 bits; needs `bit
 | N-gram SVM with 1,000 pool passages per model | 0.435 |
 | Blend with that member | **0.466** |
 
-Readers so far: no out-of-fold result yet. Short pool-only runs of Qwen3-8B (480 packs, 13 minutes), scored on train.csv, which the pool
-never contains: 0.291 with learning rates 1e-4 (LoRA) and 1e-4 (heads), 0.192 with 2e-5 and 1e-4. A full run with 1e-3 for the
-heads became unstable after warmup and was stopped.
+Readers, fine-tuned on the DGX Spark (pool first, then the folds; learning rates 1e-4 for LoRA and 3e-4 for the heads):
+
+| | |
+|---|---|
+| Blend on the Spark without a reader | 0.503 |
+| Qwen3-8B alone (4.0 h) | 0.595 (95% interval 0.577 to 0.613) |
+| Blend with Qwen3-8B | **0.622** (0.604 to 0.638) |
+| Qwen3-8B fold 0 in 4 bits and fp16, as on a T4 | 0.589, saved scores 0.591 |
+
+A run with 1e-3 for the heads became unstable after warmup and was stopped.
 
 Blend weights are fitted on the other folds. Hyperparameters were picked on the same folds, so expect slightly less on new data.
 
