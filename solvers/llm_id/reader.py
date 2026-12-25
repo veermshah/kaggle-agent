@@ -67,10 +67,22 @@ class Config:
     checkpointing: bool = True          # recompute activations: about 30% slower, far less memory
     seed: int = 0
     centred_weight: float = 0.25        # share of the centred head in the final log-probability
+    layout: str = "answers"             # answers: ours | cluster: the published bi-cluster layout (see bicluster.py)
+    head_dropout: float = 0.0           # on the vector the heads read; the published readers use 0.25 to 0.3 and none in the LoRA
+    smoothing: float = 0.05
+    weight_decay: float = 0.01
+    centred_loss: float = 1.0           # weight of the centred head's loss
+    impostor: float = 0.0               # share of groups that hold one passage of another prompt, as guessed groups do
+    stage2_rate: float = 0.5            # stage 2 learning rates relative to stage 1
+    stage2_copies: int = 1              # times each passage appears per stage 2 epoch, in other company every time
     params_b: float = 14.77             # only for `estimate`
     hidden: int = 5120
 
 
+# The published bi-cluster recipe: all layers, dropout on the heads only, small steps on train.csv with many regroupings.
+CLUSTER = dict(layout="cluster", keep_layers=1.0, quant="none", checkpointing=False, dropout=0.0, head_dropout=0.25, weight_decay=0.05,
+               centred_loss=0.5, impostor=0.05, stage2_rate=0.2, stage2_copies=3, stage2_epochs=1.5, centred_weight=0.15, head_lr=3e-4,
+               max_passage_tokens=400, pack_tokens=2048, accumulate=2, stage1_per_model=8000)
 SPARK = dict(quant="none", checkpointing=False, pack_tokens=2048, accumulate=2)
 PRESETS = {
     # RTX 5070 Ti, 16 GB: 14B in 4 bits. The first choice for this machine.
@@ -85,6 +97,8 @@ PRESETS = {
     "spark-mistral24b": Config(name="mistral24b_joint", base="mistralai/Mistral-Small-24B-Base-2501", keep_layers=0.7, params_b=23.57, **SPARK),
     "spark-gemma31b": Config(name="gemma31b_joint", base="google/gemma-4-31B", keep_layers=0.7, params_b=30.7, hidden=5376, **SPARK),
     "spark-qwen27b": Config(name="qwen27b_single", base="Qwen/Qwen3.8-27B", mode="single", keep_layers=0.7, params_b=26.9, **SPARK),
+    "spark-cluster-qwen14b": Config(name="cluster_qwen14b", **CLUSTER),
+    "spark-cluster-phi4": Config(name="cluster_phi4", base="microsoft/phi-4", params_b=14.66, **CLUSTER),
     # CPU smoke test.
     "tiny": Config(name="tiny", base="HuggingFaceTB/SmolLM2-135M", quant="none", rank=8, alpha=16, pack_tokens=1024, accumulate=1,
                    stage1_per_model=40, params_b=0.135, hidden=576),
@@ -113,8 +127,9 @@ def stop_on_sigterm():
 
 # ---------------------------------------------------------------- data
 
-def make_groups(prompts, rng, sizes=(0.25, 0.30, 0.25, 0.20), rows=None):
-    """Random groups of passages that share a prompt; sizes[k] is the probability of a group of k + 1."""
+def make_groups(prompts, rng, sizes=(0.25, 0.30, 0.25, 0.20), rows=None, impostor=0.0):
+    """Random groups of passages that share a prompt; sizes[k] is the probability of a group of k + 1.
+    About `impostor` of the groups with company swap one passage with another such group."""
     rows = np.arange(len(prompts)) if rows is None else np.asarray(rows)
     order = rows[rng.permutation(len(rows))]
     _, codes = np.unique(np.asarray(prompts)[order], return_inverse=True)
@@ -127,6 +142,11 @@ def make_groups(prompts, rng, sizes=(0.25, 0.30, 0.25, 0.20), rows=None):
             k = 1 + int(rng.choice(len(sizes), p=sizes))
             out.append([int(v) for v in part[i:i + k]])
             i += k
+    if impostor:
+        some = [g for g in out if len(g) > 1 and rng.rand() < impostor]
+        for a, b in zip(some[::2], some[1::2]):
+            i, j = rng.randint(len(a)), rng.randint(len(b))
+            a[i], b[j] = b[j], a[i]
     return [out[i] for i in rng.permutation(len(out))]
 
 
@@ -372,7 +392,10 @@ def plan_packs(tokens, prompts, y, cfg, stage):
     epochs, packs, e = cfg.stage1_epochs if stage == 1 else cfg.stage2_epochs, [], 0
     while epochs > 1e-6:
         rng = np.random.RandomState(1000 * cfg.seed + 10 * stage + e)
-        part = make_packs(make_groups(prompts, rng, rows=epoch_rows(y, cfg, stage, rng)), tokens.lengths, cfg.pack_tokens)
+        groups = []
+        for _ in range(cfg.stage2_copies if stage == 2 else 1):
+            groups += make_groups(prompts, rng, rows=epoch_rows(y, cfg, stage, rng), impostor=cfg.impostor)
+        part = make_packs([groups[i] for i in rng.permutation(len(groups))], tokens.lengths, cfg.pack_tokens)
         packs += part[: max(1, int(len(part) * min(1.0, epochs)))]
         epochs, e = epochs - 1, e + 1
     return packs[: cfg.max_packs] if cfg.max_packs else packs
@@ -391,10 +414,10 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
     seen = np.bincount(np.concatenate([[r for g in p for r in g] for p in packs]).astype(int), minlength=len(y))
     count = np.bincount(y, seen, minlength=K)
     weight = torch.tensor(np.clip(count.sum() / (K * np.maximum(count, 1)), 0, 5), dtype=torch.float32, device=dev)
-    params, lr = trainable(model), cfg.lr * (0.5 if stage == 2 else 1.0)
+    params, rate = trainable(model), cfg.stage2_rate if stage == 2 else 1.0
     lora = [p for n, p in params.items() if n.endswith((".A", ".B"))]
     head = [p for n, p in params.items() if not n.endswith((".A", ".B"))]
-    opt = torch.optim.AdamW([{"params": lora, "lr": lr}, {"params": head, "lr": cfg.head_lr * (0.5 if stage == 2 else 1.0)}], weight_decay=0.01)
+    opt = torch.optim.AdamW([{"params": lora, "lr": cfg.lr * rate}, {"params": head, "lr": cfg.head_lr * rate}], weight_decay=cfg.weight_decay)
     warm = max(1, steps // 10)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, max(0, s - warm) / max(1, steps - warm)))))
@@ -420,9 +443,9 @@ def train_stage(model, tokens, prompts, y, cfg, stage, folder, deadline=math.inf
         target = torch.tensor(y[rows], device=dev)
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
             plain, centred, multi = model(batch, spans, group)
-        loss = F.cross_entropy(plain.float(), target, weight, label_smoothing=0.05)
+        loss = F.cross_entropy(plain.float(), target, weight, label_smoothing=cfg.smoothing)
         if multi.any():
-            loss = loss + F.cross_entropy(centred.float()[multi], target[multi], weight, label_smoothing=0.05)
+            loss = loss + cfg.centred_loss * F.cross_entropy(centred.float()[multi], target[multi], weight, label_smoothing=cfg.smoothing)
         if not torch.isfinite(loss):
             raise RuntimeError(f"loss is not finite at pack {i}")
         (loss / cfg.accumulate).backward()
@@ -494,8 +517,20 @@ def tokenizer_for(cfg, base=None):
     return AutoTokenizer.from_pretrained(base or cfg.base)
 
 
-def new_reader(cfg, device, base=None, dtype=None, train=True, device_map=None):
-    model = build_reader(load_backbone(cfg, device, base, dtype, device_map), cfg)
+def make_tokens(tokenizer, texts, cfg):
+    if cfg.layout == "cluster":
+        from .bicluster import ClusterTokens, layout_for
+        return ClusterTokens(tokenizer, texts, layout_for(tokenizer), cfg)
+    return Tokens(tokenizer, texts, cfg)
+
+
+def new_reader(cfg, device, base=None, dtype=None, train=True, device_map=None, depths=None):
+    backbone = load_backbone(cfg, device, base, dtype, device_map)
+    if cfg.layout == "cluster":
+        from .bicluster import build, depths_for
+        model = build(backbone, cfg, {"layers": depths or depths_for(len(backbone.layers)), "block_scale": 0.25})
+    else:
+        model = build_reader(backbone, cfg)
     if train and device != "cpu" and cfg.checkpointing:
         model.backbone.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         model.backbone.enable_input_require_grads()
@@ -512,7 +547,7 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
     y, prompts, ids = encode(d.model), d.prompt_id.to_numpy(str), d.id.to_numpy(str)
     fold = prompt_folds(prompts, folds)
     tok = tokenizer_for(cfg, base)
-    host = Tokens(tok, d.text, cfg)
+    host = make_tokens(tok, d.text, cfg)
     model = new_reader(cfg, device, base)
     if cfg.mode == "joint":
         check_joint(model, host)
@@ -526,7 +561,7 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
         rows = np.sort(np.concatenate([rng.permutation(np.flatnonzero(p.model == m))[: math.ceil(cfg.stage1_per_model * max(1, cfg.stage1_epochs))]
                                        for m in LABELS]))
         p = p.iloc[rows].reset_index(drop=True)
-        if not train_stage(model, Tokens(tok, p.text, cfg), p.prompt_group.to_numpy(str), encode(p.model), cfg, 1, stage1, deadline, log=log):
+        if not train_stage(model, make_tokens(tok, p.text, cfg), p.prompt_group.to_numpy(str), encode(p.model), cfg, 1, stage1, deadline, log=log):
             return False
         # The pool has no training prompts, so train.csv is unseen here: what the pool alone teaches.
         rows = virtual_tests(prompts, np.arange(len(y)), np.random.RandomState(3))
@@ -551,7 +586,7 @@ def run(cfg, train_csv, pool_file, out, device, base=None, max_seconds=math.inf,
         rows = np.flatnonzero(fold != f)
         if not (folder / "meta.json").exists():
             reset()
-            sub = Tokens.__new__(Tokens)
+            sub = type(host).__new__(type(host))
             sub.__dict__.update(host.__dict__, ids=[host.ids[i] for i in rows], lengths=[host.lengths[i] for i in rows])
             log(f"{folder.name}: {len(rows)} passages")
             if not train_stage(model, sub, prompts[rows], y[rows], cfg, 2, folder, deadline, log=log):
@@ -604,7 +639,7 @@ def verify(folder, train_csv, device, base=None, quant="nf4", dtype="float16", l
     load_adapter(model, folder / "fold0")
     groups = [[rows[i] for i in g] for rows in virtual_tests(d.prompt_id.to_numpy(str), va, np.random.RandomState(7))
               for g in group_passages(d.text.to_numpy(object)[rows], max_size=cfg.max_group)]
-    now = combine(*(v[va] for v in predict(model, Tokens(tokenizer_for(cfg, base), d.text, cfg), groups, cfg, autocast=False)), cfg.centred_weight)
+    now = combine(*(v[va] for v in predict(model, make_tokens(tokenizer_for(cfg, base), d.text, cfg), groups, cfg, autocast=False)), cfg.centred_weight)
     old = combine(z["plain"], z["centred"], z["multi"], cfg.centred_weight)
     res = {"saved": round(balanced_accuracy(y[va], old.argmax(1)), 4), f"{quant}_{dtype}": round(balanced_accuracy(y[va], now.argmax(1)), 4),
            "same_label": round(float((old.argmax(1) == now.argmax(1)).mean()), 4)}

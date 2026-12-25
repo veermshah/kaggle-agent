@@ -139,3 +139,50 @@ def test_our_own_readers_are_read_the_same_way(tmp_path, monkeypatch):
     for merge in (False, True):
         again, tokens, c = bicluster.load_ours(tmp_path / "r", TEXTS, "cpu", merge=merge)
         assert np.allclose(reader.predict(again, tokens, GROUPS, c)[0], want, atol=2e-4)
+
+
+def test_impostors_are_swapped_in_and_nobody_is_lost():
+    from solvers.llm_id import reader
+    prompts = np.repeat(np.arange(300), 4)
+    groups = reader.make_groups(prompts, np.random.RandomState(0), impostor=0.2)
+    mixed = np.mean([len(set(prompts[g])) > 1 for g in groups if len(g) > 1])
+    assert sorted(i for g in groups for i in g) == list(range(1200)) and 0.12 < mixed < 0.28
+
+
+def test_their_layout_trains_from_scratch_and_reloads(tmp_path, monkeypatch):
+    import dataclasses
+    from solvers.llm_id import bicluster, reader
+    monkeypatch.setattr(reader, "load_backbone", lambda c, *a: reader.trim(backbone(), 3))
+    monkeypatch.setattr(reader, "tokenizer_for", lambda *a: WordTokenizer())
+    cfg = dataclasses.replace(reader.PRESETS["spark-cluster-qwen14b"], rank=4, alpha=8, pack_tokens=300, accumulate=1, lr=3e-3, head_lr=3e-2, stage2_rate=1.0,
+                              head_dropout=0.0, stage2_epochs=8.0)
+    y = np.arange(24) % 3
+    texts = [f"{'red green blue'.split()[c]} word{i} text" for i, c in enumerate(y)]
+    prompts, model = np.arange(24) // 3, reader.new_reader(cfg, "cpu")
+    assert model.depths == bicluster.depths_for(3) and model.depths[-1] == 3
+    tokens = reader.make_tokens(WordTokenizer(), texts, cfg)
+    assert len(reader.plan_packs(tokens, prompts, y, cfg, 2)) > 8 and reader.train_stage(model, tokens, prompts, y, cfg, 2, tmp_path / "t", log=lambda *_: None)
+    groups = [[i] for i in range(24)]
+    got = reader.predict(model, tokens, groups, cfg)[0]
+    assert (got.argmax(1) == y).mean() > 0.9
+    again, tokens, c = bicluster.load_ours(tmp_path / "t", texts, "cpu")
+    assert np.allclose(reader.predict(again, tokens, groups, c)[0], got, atol=1e-4)
+
+
+def test_a_published_reader_can_be_trained_further_and_resumed(tmp_path, monkeypatch):
+    import pandas as pd
+    from solvers.llm_id import bicluster, reader
+    checkpoint(tmp_path / "r", backbone())
+    monkeypatch.setattr(reader, "load_backbone", lambda c, *a: reader.trim(backbone(), 3))
+    pool = pd.DataFrame({"text": [f"word{i} common" for i in range(40)], "model": [LABELS[i % 4] for i in range(40)], "prompt_group": np.arange(40) // 4})
+    train = pd.DataFrame({"text": TEXTS, "model": LABELS[:6], "prompt_id": [0, 0, 0, 1, 1, 1]})
+    d = bicluster.rehearsal(pool, train, 2, 5)
+    assert len(d) == 20 + 12 and d.prompt_group.nunique() >= 4 and (d.groupby("model").size() <= 5 + 2).all()
+    go = lambda s: bicluster.continue_training(tmp_path / "r", None, pool, train, tmp_path / "out", "cpu", s, 5, 2, 1e-3, 1e-3,
+                                               tokenizer=WordTokenizer(), pack_tokens=60)
+    assert go(-1) is False and (tmp_path / "out" / "resume.pt").exists()
+    assert go(1e9) is True
+    first = reader.predict(*bicluster.load(tmp_path / "r", TEXTS, "cpu", tokenizer=WordTokenizer())[:2], GROUPS, reader.Config())[0]
+    monkeypatch.setattr(reader, "tokenizer_for", lambda *a: WordTokenizer())
+    model, tokens, cfg = bicluster.load_ours(tmp_path / "out", TEXTS, "cpu")
+    assert cfg.layout == "cluster" and not np.allclose(reader.predict(model, tokens, GROUPS, cfg)[0], first, atol=1e-3)

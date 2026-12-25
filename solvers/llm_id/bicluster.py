@@ -13,6 +13,7 @@ on, once properly and once with each of MISTAKES: the proper reading must win cl
 
   python -m solvers.llm_id.bicluster check --reader DIR --base DIR --train train.csv
   python -m solvers.llm_id.bicluster read --reader DIR --base DIR --texts passages.parquet --out scores.npz   (our own readers too)
+  python -m solvers.llm_id.bicluster continue --reader DIR --base DIR --pool pool.parquet --train train.csv --out DIR
 """
 import argparse
 import contextlib
@@ -29,7 +30,20 @@ from .reader import Config, say
 EXPECT = {"pool_mode": "eos_mean", "is_bidirectional": True, "cluster_cross_attn": True, "bessel_center": True, "l2_last": True}
 CENTRED_WEIGHT = 0.15             # the centred head's share in the authors' published pipeline spec
 MISTAKES = ("causal mask", "passages apart", "positions restart", "blocks interleaved", "last token, not <eos>")
+MAX_ANSWERS = 8
 HEADER = "Instruct: Compare the responses to the same prompt and identify the language model that generated each response.\n"
+
+
+def layout_for(tokenizer):
+    """The fixed pieces as token ids, for training in their layout; equal to the ids in their meta.json files."""
+    enc = lambda s: tokenizer(s, add_special_tokens=False)["input_ids"]
+    return {"header_ids": enc(HEADER), "open_ids_list": [enc(f"\n[Response {i + 1}]\n") for i in range(MAX_ANSWERS)],
+            "close_ids": enc("\n[/Response]") + [tokenizer.eos_token_id]}
+
+
+def depths_for(n):
+    """Hidden states read: the published choice for 40 layers, stretched to other sizes."""
+    return sorted({max(1, round(n * d / 40)) for d in (4, 8, 12, 16, 22, 28, 34, 40)})
 
 
 class ClusterTokens(reader.Tokens):
@@ -65,7 +79,10 @@ def build(backbone, cfg, meta):
             self.backbone, self.depths, self.scale, self.interleave = backbone, list(meta["layers"]), meta["block_scale"], False
             self.norms = nn.ModuleList(nn.LayerNorm(d) for _ in range(2 * len(self.depths)))       # eos norms, then mean norms
             self.plain, self.centred = (nn.Linear(2 * len(self.depths) * d, K) for _ in range(2))
-            self.drop = nn.Dropout(cfg.dropout)
+            for h in (self.plain, self.centred):
+                nn.init.zeros_(h.weight)
+                nn.init.zeros_(h.bias)
+            self.drop = nn.Dropout(cfg.head_dropout)
 
         def features(self, batch, spans):
             hs = self.backbone(**batch, output_hidden_states=True, use_cache=False).hidden_states
@@ -131,7 +148,7 @@ def merge_lora(model):
 
 
 def load(folder, texts, device, base=None, backbone=None, tokenizer=None, quant="none", dtype=None, device_map=None, merge=False,
-         dropout=0.0, pack_tokens=2048):
+         pack_tokens=2048):
     """(model, tokens of `texts`, config) of a published reader; reader.predict and reader.combine take it from there."""
     folder = Path(folder)
     info = json.loads((folder / "meta.json").read_text())
@@ -143,13 +160,13 @@ def load(folder, texts, device, base=None, backbone=None, tokenizer=None, quant=
         raise ValueError("only plain LoRA is supported")
     if sorted(info["labels"]) != sorted(LABELS):
         raise ValueError("the reader knows other models than this competition")
-    cfg = Config(name=folder.name, base=str(base or meta.get("model_dir")), quant=quant, rank=meta["r"], alpha=meta["alpha"], dropout=dropout,
+    cfg = Config(name=folder.name, base=str(base or meta.get("model_dir")), quant=quant, rank=meta["r"], alpha=meta["alpha"], dropout=0.0, layout="cluster",
                  max_passage_tokens=meta["max_pass_len"], max_group=meta["max_cluster_k"], pack_tokens=pack_tokens, centred_weight=CENTRED_WEIGHT)
     if tokenizer is None:
         tokenizer = reader.tokenizer_for(cfg, base)
-        got = tokenizer(HEADER, add_special_tokens=False)["input_ids"]
-        if got != meta["header_ids"]:
-            raise ValueError(f"this tokenizer splits their header differently: {got} against {meta['header_ids']}")
+        for k, got in layout_for(tokenizer).items():
+            if got != meta[k]:
+                raise ValueError(f"this tokenizer gives other {k} than theirs: {got} against {meta[k]}")
     tokens = ClusterTokens(tokenizer, texts, meta, cfg)
     if backbone is None:
         backbone = reader.load_backbone(cfg, device, base, dtype, device_map)
@@ -163,14 +180,15 @@ def load(folder, texts, device, base=None, backbone=None, tokenizer=None, quant=
 
 def load_ours(folder, texts, device, base=None, quant="none", dtype=None, device_map=None, merge=False, pack_tokens=2048):
     """The same three things for an adapter that solvers.llm_id.reader trained, so both kinds can be read alike."""
-    cfg = Config(**json.loads((Path(folder) / "meta.json").read_text())["config"])
+    meta = json.loads((Path(folder) / "meta.json").read_text())
+    cfg = Config(**meta["config"])
     cfg.quant, cfg.pack_tokens = quant, pack_tokens
-    model = reader.new_reader(cfg, device, base, dtype, train=False, device_map=device_map)
+    model = reader.new_reader(cfg, device, base, dtype, train=False, device_map=device_map, depths=meta["depths"])
     reader.load_adapter(model, folder)
     if merge:
         merge_lora(model)
     model.eval()
-    return model, reader.Tokens(reader.tokenizer_for(cfg, base), texts, cfg), cfg
+    return model, reader.make_tokens(reader.tokenizer_for(cfg, base), texts, cfg), cfg
 
 
 @contextlib.contextmanager
@@ -218,12 +236,31 @@ def check(model, tokens, groups, y, cfg, log=say):
     return out
 
 
+def rehearsal(pool, train, copies, per_model, seed=0):
+    """Pool passages, at most per_model of each model, plus `copies` of every training passage so the host's style is not unlearned."""
+    import pandas as pd
+    p = pool.sample(frac=1, random_state=seed).groupby("model").head(per_model)[["text", "model", "prompt_group"]]
+    t = [pd.DataFrame({"text": train.text, "model": train.model, "prompt_group": f"train{c}:" + train.prompt_id.astype(str)}) for c in range(copies)]
+    return pd.concat([p, *t], ignore_index=True)
+
+
+def continue_training(folder, base, pool, train, out, device, seconds, per_model, copies, lr, head_lr, dtype=None, **kw):
+    """Train a published reader further. It has seen all of train.csv, so only passages outside train.csv can score the result."""
+    d = rehearsal(pool, train, copies, per_model)
+    model, tokens, cfg = load(folder, d.text, device, base, dtype=dtype, **kw)
+    cfg.lr, cfg.head_lr, cfg.stage1_per_model = lr, head_lr, len(d)
+    cfg.head_dropout = model.drop.p = 0.25
+    cfg.weight_decay, cfg.centred_loss, cfg.impostor = 0.05, 0.5, 0.05
+    say(f"{cfg.name}: {len(d)} passages, {sum(tokens.lengths) / 1e6:.1f}M tokens")
+    return reader.train_stage(model, tokens, d.prompt_group.to_numpy(str), encode(d.model), cfg, 1, out, time.time() + seconds)
+
+
 def main(argv=None):
     import pandas as pd
     import torch
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["check", "read"])
+    p.add_argument("cmd", choices=["check", "read", "continue"])
     p.add_argument("--reader", required=True)
     p.add_argument("--base", required=True)
     p.add_argument("--train", help="train.csv, for check")
@@ -233,8 +270,19 @@ def main(argv=None):
     p.add_argument("--quant", choices=["none", "nf4"], default="none")
     p.add_argument("--dtype", default="bfloat16")
     p.add_argument("--pack-tokens", type=int, default=2048)
+    p.add_argument("--pool", help="parquet with text, model and prompt_group, for continue")
+    p.add_argument("--per-model", type=int, default=5000)
+    p.add_argument("--copies", type=int, default=2, help="of train.csv among the pool passages")
+    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--head-lr", type=float, default=6e-5)
+    p.add_argument("--max-seconds", type=float, default=float("inf"))
     p.add_argument("--prompts", type=int, default=40, help="training prompts used by check")
     a = p.parse_args(argv)
+    if a.cmd == "continue":
+        reader.stop_on_sigterm()
+        done = continue_training(a.reader, a.base, pd.read_parquet(a.pool), pd.read_csv(a.train), a.out, a.device, a.max_seconds, a.per_model,
+                                 a.copies, a.lr, a.head_lr, getattr(torch, a.dtype), pack_tokens=a.pack_tokens)
+        raise SystemExit(0 if done else 3)
     if a.cmd == "check":
         d = pd.read_csv(a.train)
         d = d[d.prompt_id.isin(sorted(d.prompt_id.unique())[: a.prompts])].reset_index(drop=True)
