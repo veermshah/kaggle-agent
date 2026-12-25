@@ -19,12 +19,22 @@ TEXTS = ["the cat sat on a mat", "dogs run far and fast today", "rain falls", "o
 GROUPS = [[0, 1, 2], [3, 4], [5]]
 
 
-def backbone(family="qwen"):
+SLIDING = ["sliding_attention", "full_attention", "sliding_attention"]
+
+
+def backbone(family="qwen", layer_types=SLIDING):
+    """Tiny random models. Gemma and OLMo get a window of 2 tokens, so a window that is still in force cannot go unnoticed."""
     torch.manual_seed(0)
     kw = dict(vocab_size=512, hidden_size=32, intermediate_size=64, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
               attn_implementation="sdpa")
     if family == "phi":
         return tf.Phi3Model(tf.Phi3Config(**kw, pad_token_id=0, eos_token_id=1, bos_token_id=1)).eval()
+    window = dict(layer_types=list(layer_types), sliding_window=2, pad_token_id=0, eos_token_id=1)
+    if family == "olmo":
+        return tf.Olmo3Model(tf.Olmo3Config(**kw, **window)).eval()
+    if family == "gemma":                                       # as in the 31B: full-attention layers have no v_proj and wider heads
+        return tf.Gemma4TextModel(tf.Gemma4TextConfig(**kw, **window, head_dim=8, global_head_dim=16, num_global_key_value_heads=1,
+                                                      attention_k_eq_v=True, hidden_size_per_layer_input=0)).eval()
     return tf.Qwen3Model(tf.Qwen3Config(**kw, head_dim=8)).eval()
 
 
@@ -67,8 +77,11 @@ def slow_reference(model, lora, heads):
         got = {}
         hooks = [model.layers[1].register_forward_hook(lambda m, a, o: got.update({2: (o[0] if isinstance(o, tuple) else o)[0]})),
                  model.norm.register_forward_hook(lambda m, a, o: got.update({3: o[0]}))]
+        mask = torch.ones(1, 1, len(ids), len(ids), dtype=torch.bool)
+        if getattr(model.config, "layer_types", None) and "sliding_attention" in model.config.layer_types:
+            mask = {kind: mask for kind in set(SLIDING)}          # handed to each kind of layer, past transformers' mask functions
         with torch.no_grad():
-            model(input_ids=torch.tensor([ids]), attention_mask=torch.ones(1, 1, len(ids), len(ids), dtype=torch.bool), use_cache=False)
+            model(input_ids=torch.tensor([ids]), attention_mask=mask, use_cache=False)
         [h.remove() for h in hooks]
         z = []
         for s, e, x in where:
@@ -84,7 +97,7 @@ def slow_reference(model, lora, heads):
     return [torch.stack([v[i] for i in range(len(TEXTS))])[:, order].log_softmax(-1).numpy() for v in (plain, centred)]
 
 
-@pytest.mark.parametrize("family,merge", [("qwen", False), ("qwen", True), ("phi", False)])
+@pytest.mark.parametrize("family,merge", [("qwen", False), ("qwen", True), ("phi", False), ("olmo", False), ("gemma", False), ("gemma", True)])
 def test_published_reader_matches_a_separate_forward(tmp_path, family, merge):
     from solvers.llm_id import bicluster, reader
     lora, heads = checkpoint(tmp_path / "r", backbone(family))
@@ -94,6 +107,24 @@ def test_published_reader_matches_a_separate_forward(tmp_path, family, merge):
     assert multi.tolist() == [True] * 5 + [False]
     assert np.allclose(plain, a, atol=2e-4) and np.allclose(centred[:5], b[:5], atol=2e-4)
     reader.check_joint(model, tokens)
+
+
+@pytest.mark.parametrize("family", ["olmo", "gemma"])
+def test_our_mask_replaces_the_sliding_window(family):
+    """Only sliding layers, window 2: without our mask the first token cannot see the last one, with it it must."""
+    from solvers.llm_id import reader
+    model = reader.trim(backbone(family, ["sliding_attention"] * 3), 3)
+    ids = torch.arange(10, 30)[None]
+    other = ids.clone()
+    other[0, -1] = 99
+    full = torch.ones(1, 1, 20, 20, dtype=torch.bool)
+    halves = torch.block_diag(torch.ones(10, 10), torch.ones(10, 10)).bool()[None, None]
+
+    def moved(mask):
+        with torch.no_grad():
+            a, b = (model(input_ids=i, attention_mask=mask, use_cache=False).last_hidden_state[0, 0] for i in (ids, other))
+        return (a - b).abs().max().item()
+    assert moved(None) == 0 and moved(halves) == 0 and moved(full) > 1e-4
 
 
 def test_every_wrong_reading_changes_the_scores(tmp_path):
