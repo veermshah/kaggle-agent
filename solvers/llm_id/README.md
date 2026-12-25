@@ -195,6 +195,8 @@ The layout was worked out by omerfarukmerey in public notebooks; `bicluster.py` 
 | Qwen/Qwen3-14B-Base | 0b0bd373 | 29.6 GB | Apache-2.0 | 27 of 40 |
 | microsoft/phi-4 | 2db69c1c | 29.3 GB | MIT | 27 of 40 |
 | mistralai/Mistral-Small-24B-Base-2501 | b0a2e4ed | 47 GB | Apache-2.0 | 28 of 40 |
+| google/gemma-4-31B | 5bbc2fb1 | 62 GB | Apache-2.0 | published reader only, all 60 |
+| allenai/Olmo-3.1-32B-Instruct | ac0587e4 | 64 GB | Apache-2.0 | published reader only, all 64 |
 
-Later candidates: Qwen/Qwen3.8-27B (Apache-2.0; recurrent layers, so one passage at a time) and google/gemma-4-31B (Apache-2.0).
+Later candidate: Qwen/Qwen3.8-27B (Apache-2.0; recurrent layers, so one passage at a time).
 transformers 5 loads third-party layer kernels from the Hub by default; `reader.py` turns that off.

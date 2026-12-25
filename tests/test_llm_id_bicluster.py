@@ -251,3 +251,20 @@ def test_the_notebook_reads_every_kind_of_reader_in_its_own_layout(tmp_path, mon
     monkeypatch.setattr("solvers.llm_id.grouping.group_passages", lambda *a, **k: pytest.fail("passages were compared"))
     infer.read_one(tmp_path / "r", None, tmp_path / "test.csv", tmp_path / "alone.npy", alone=True)
     assert np.allclose(np.load(tmp_path / "alone.npy"), reader.predict(model, tokens, [[i] for i in range(6)], cfg)[0], atol=1e-4)
+
+
+def test_gemma_is_read_out_of_its_multimodal_checkpoint(tmp_path):
+    from solvers.llm_id import bicluster, reader
+    text = backbone("gemma")
+    vision = dict(hidden_size=16, intermediate_size=16, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, head_dim=8, global_head_dim=8,
+                  position_embedding_size=16)
+    whole = tf.Gemma4ForConditionalGeneration(tf.Gemma4Config(text_config=text.config.to_dict(), vision_config=vision, audio_config=None))
+    whole.model.language_model.load_state_dict(text.state_dict())
+    whole.save_pretrained(tmp_path / "base")
+    checkpoint(tmp_path / "r", backbone("gemma"))
+    args = dict(tokenizer=WordTokenizer())
+    model, tokens, cfg = bicluster.load(tmp_path / "r", TEXTS, "cpu", base=tmp_path / "base", **args)
+    plain = bicluster.load(tmp_path / "r", TEXTS, "cpu", backbone=backbone("gemma"), **args)[0]
+    assert type(model.backbone).__name__ == "Gemma4TextModel"
+    a, b = (reader.predict(m, tokens, GROUPS, cfg)[0] for m in (model, plain))
+    assert np.allclose(a, b, atol=1e-5)
