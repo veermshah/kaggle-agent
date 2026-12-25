@@ -19,8 +19,10 @@ import pandas as pd
 log = logging.getLogger("kaggle_agent.neural")
 
 NEURAL_FAMILIES = ("realmlp", "tabm")
-TORCH_FAMILIES = (*NEURAL_FAMILIES, "gentf")   # everything that needs PyTorch; gentf lives in models/gentf.py
+GENERATIVE_FAMILIES = ("gentf", "gpt2row")    # score P(row | label); too slow to tune or vary automatically
+TORCH_FAMILIES = (*NEURAL_FAMILIES, *GENERATIVE_FAMILIES)      # everything that needs PyTorch
 CPU_MAX_ROWS = 20_000            # above this, CPU training takes hours instead of minutes
+CPU_MAX_ROWS_BY_MODEL = {"gpt2row": 1_000}
 VALUE_CAT_MIN_ROWS = 50          # average rows per distinct value a numeric column needs to get value embeddings
 OOM_RETRIES = 3                  # halve the batch size this many times before giving up
 CLIP = 3.0                       # RealMLP smooth-clips scaled numerics into (-3, 3)
@@ -37,8 +39,12 @@ def neural_available() -> bool:
     return torch_installed() and gpu_enabled() and bool(gpu_capabilities().get("torch"))
 
 
-def cpu_too_slow(n_rows: int) -> bool:
-    return n_rows > CPU_MAX_ROWS
+def cpu_limit(model: str | None = None) -> int:
+    return min(CPU_MAX_ROWS, CPU_MAX_ROWS_BY_MODEL.get(model, CPU_MAX_ROWS))
+
+
+def cpu_too_slow(n_rows: int, model: str | None = None) -> bool:
+    return n_rows > cpu_limit(model)
 
 
 # Preprocessing (fit on the training fold only)

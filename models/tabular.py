@@ -12,6 +12,7 @@ from sklearn.base import BaseEstimator, TransformerMixin
 
 from models import gentf
 from models import glmboost as gb
+from models import gpt2row
 from models import neural as nn
 from models.neural import NEURAL_FAMILIES
 
@@ -332,6 +333,9 @@ FAMILIES: dict[str, ModelFamily] = {f.name: f for f in [
                 max_rows=5_000_000, description="TabM neural net, 32 weight-sharing members (needs PyTorch + CUDA)"),
     ModelFamily("gentf", True, gentf.defaults, gentf.space, gentf.fit, gentf.predict, max_rows=5_000_000,
                 description="Generative transformer, scores log P(row|1)/P(row|0); binary only (needs PyTorch + CUDA)"),
+    ModelFamily("gpt2row", True, gpt2row.defaults, gpt2row.space, gpt2row.fit, gpt2row.predict, max_rows=2_000_000,
+                description="GPT-2 small fine-tuned to read rows as text, scores log P(row|1)/P(row|0); binary only "
+                            "(pretrained weights; needs PyTorch + CUDA; hours on large data)"),
 ]}
 
 

@@ -176,6 +176,8 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
                 y_tr_fit = np.concatenate([y_tr_fit, y_orig])
             # glmboost builds its own encodings and must not encode these columns a second time.
             X_fit.attrs["target_encoded"] = list(enc_tr.columns) if ff.encoding else []
+            # gpt2row trains on the original rows first and on the competition's rows after them.
+            X_fit.attrs["n_original"] = len(X_or) if X_or is not None else 0
             # Seed bagging: average n_seeds models per fold (cheap, steady gain for GBDTs).
             p_va = test_part = hold_part = 0.0
             fold_iters, fold_imp = [], {}

@@ -22,4 +22,6 @@ pytest>=8
 
 # GPU deep learning (neural tabular families realmlp/tabm, vision adapter) — install the CUDA build that matches your driver, e.g.:
 #   pip install torch --index-url https://download.pytorch.org/whl/cu128
+# The gpt2row family also needs these two (GPT-2's tokenizer and its weight format). Without them only gpt2row is unavailable:
+#   pip install tokenizers safetensors
 # Optional: timm (pretrained vision backbones), anthropic (direct LLM research agent)

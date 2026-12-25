@@ -21,7 +21,7 @@ from agents.base import Proposal, ResearchContext
 from experiments.features import RECIPES
 from experiments.spec import fingerprint, normalize_spec
 from experiments.tuning import fit_to_space
-from models.neural import NEURAL_FAMILIES, TORCH_FAMILIES, cpu_too_slow, neural_available
+from models.neural import GENERATIVE_FAMILIES, NEURAL_FAMILIES, TORCH_FAMILIES, cpu_too_slow, neural_available
 from models.tabular import baseline_families, get_family
 
 PRIORS = {"baseline": 1.0, "retry": 0.8, "original": 0.8, "ensemble": 0.7, "te": 0.7, "tune": 0.6, "target": 0.6,
@@ -154,7 +154,7 @@ class HeuristicAgent:
 
         # Retry GPU failures on CPU once.
         for e in ctx.experiments:
-            if e["model"] in TORCH_FAMILIES and cpu_too_slow(ctx.n_train_rows):
+            if e["model"] in TORCH_FAMILIES and cpu_too_slow(ctx.n_train_rows, e["model"]):
                 continue
             if e["status"] == "failed" and e["error"] and any(s in e["error"].lower() for s in ("cuda", "gpu")):
                 spec = {"kind": e["kind"], "model": e["model"], "features": e["features"],
@@ -164,7 +164,7 @@ class HeuristicAgent:
                                            "configuration on CPU should run.", f"retry:{e['model']}",
                                      parent_id=e["id"]), secs.get(e["model"], default_secs) * 3))
 
-        fams = {name: e for name, e in ctx.best_by_family.items() if name != "gentf"}
+        fams = {name: e for name, e in ctx.best_by_family.items() if name not in GENERATIVE_FAMILIES}
         if len(fams) < 2:
             return out
         ranked = sorted(fams.values(), key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)
@@ -286,7 +286,8 @@ class HeuristicAgent:
         if ensembles or len(singles) >= 6:
             bagged = {(e["model"], self._data_key(e))
                       for e in ctx.experiments if (e.get("n_seeds") or 1) > 1 and e["status"] != "cancelled"}
-            singles_ranked = sorted([e for e in singles if (e.get("n_seeds") or 1) == 1],
+            # gpt2row takes hours per seed, so more of it is the user's decision.
+            singles_ranked = sorted([e for e in singles if (e.get("n_seeds") or 1) == 1 and e["model"] != "gpt2row"],
                                     key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)
             for e in singles_ranked[:3]:
                 key = (e["model"], self._data_key(e))
@@ -379,7 +380,7 @@ class HeuristicAgent:
         singles = [e for e in ctx.succeeded() if e["kind"] != "ensemble"]
         if n <= 0 or len({e["model"] for e in singles}) < 2:
             return []
-        leaders = sorted((e for e in ctx.best_by_family.values() if e["model"] != "gentf"),
+        leaders = sorted((e for e in ctx.best_by_family.values() if e["model"] not in GENERATIVE_FAMILIES),
                          key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)[:3]
         done = sum(_arm_type(e["arm"]) == "refine" for e in ctx.experiments)
         makers = (self._neighbour, self._subset, self._retune, self._neighbour, self._bigger_bag)

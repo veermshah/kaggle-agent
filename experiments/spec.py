@@ -14,12 +14,14 @@ from experiments.blending import SPACES
 from experiments.encoding import check_params
 from experiments.features import ORIGINAL_RECIPES, validate_recipes
 from models import neural
+from models.gpt2_files import missing_packages
 from models.tabular import FAMILIES, get_family
 
 KINDS = ("train", "tune", "ensemble")
 ENSEMBLE_METHODS = ("hill_climb", "mean", "rank_mean", "stack")
 ENSEMBLE_OPTIONS = ("space", "max_corr", "allow_negative", "auto_members", "outside")
 FINGERPRINT_EXCLUDE = {"device", "max_seconds", "n_trials", "timeout", "requires"}
+PRETRAINED_FAMILIES = {"gpt2row"}          # start from published weights, so the rules must allow those
 PARAM_TYPES = (int, float, str, bool, type(None))
 OUTSIDE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PARAM_NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
@@ -94,8 +96,8 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         if "model" not in spec:
             raise SpecError("train/tune specs need a 'model'")
         get_family(spec["model"])
-        if spec["model"] == "gentf" and task_type not in (None, "binary"):
-            raise SpecError("gentf only supports binary targets")
+        if spec["model"] in neural.GENERATIVE_FAMILIES and task_type not in (None, "binary"):
+            raise SpecError(f"{spec['model']} only supports binary targets")
         if spec["model"] == "glmboost" and task_type == "multiclass":
             raise SpecError("glmboost supports binary and regression targets only")
         spec["params"] = _check_params(spec.get("params", {}))
@@ -118,6 +120,8 @@ def normalize_spec(raw: dict[str, Any], task_type: str | None = None) -> dict[st
         spec["use_original"] = bool(spec.get("use_original", False))
         if spec["use_original"] or ORIGINAL_RECIPES & set(spec["features"]):
             spec["requires"] = sorted(set(spec["requires"]) | {"external_data"})
+        if spec["model"] in PRETRAINED_FAMILIES:
+            spec["requires"] = sorted(set(spec["requires"]) | {"pretrained_models"})
         if spec["n_seeds"] == 1:
             del spec["n_seeds"]          # keep fingerprints of older single-seed specs unchanged
         if not spec["use_original"]:
@@ -153,12 +157,14 @@ def _resolve_neural(spec: dict[str, Any], n_rows: int, gpu_caps: dict[str, bool]
     """Neural nets use the GPU at any size; the CPU is only a fallback for small data."""
     if not neural.torch_installed():
         raise SpecError(f"{spec['model']} needs PyTorch, which is not installed (see requirements.txt)")
+    if spec["model"] == "gpt2row" and missing_packages():
+        raise SpecError(f"gpt2row needs {' and '.join(missing_packages())}, not installed (see requirements.txt)")
     enabled = str(settings["resources"].get("use_gpu", "auto")).lower() not in ("false", "0", "no")
     if spec["device"] != "cpu" and gpu_caps.get("torch", False) and (enabled or spec["device"] == "gpu"):
         return "gpu"
-    if neural.cpu_too_slow(n_rows):
+    if neural.cpu_too_slow(n_rows, spec["model"]):
         raise SpecError(f"{spec['model']} on {n_rows} rows needs a CUDA GPU; on the CPU it is limited to "
-                        f"{neural.CPU_MAX_ROWS} rows. Run `python main.py gpu --refresh` if CUDA should work here")
+                        f"{neural.cpu_limit(spec['model'])} rows. Run `python main.py gpu --refresh` if CUDA should work here")
     return "cpu"
 
 

@@ -7,7 +7,7 @@ import re
 FAMILY_LABELS = {
     "lgbm": "LightGBM", "xgb": "XGBoost", "catboost": "CatBoost", "linear": "Linear model", "rf": "Random forest",
     "extratrees": "Extra trees", "ensemble": "Ensemble", "realmlp": "RealMLP neural net", "tabm": "TabM neural net",
-    "gentf": "GenTF generative transformer",
+    "gentf": "GenTF generative transformer", "gpt2row": "GPT-2 row reader",
     "glmboost": "GLMBoost", "tabicl": "TabICL", "tabpfn": "TabPFN",
     "solver": "Solver", "notebook": "Kaggle notebook",
 }
@@ -77,7 +77,7 @@ def with_article(key: str) -> str:
     """'a CatBoost model', 'an XGBoost model', 'a linear model'."""
     if key in ("linear", "rf", "extratrees", "ensemble", "solver", "notebook", "other"):
         return in_sentence(key)
-    if key in ("realmlp", "tabm", "gentf"):
+    if key in ("realmlp", "tabm", "gentf", "gpt2row"):
         return f"a {model_label(key)}"
     label = in_sentence(key)
     return f"{'an' if key == 'xgb' or label[0].lower() in 'aeiou' else 'a'} {label} model"
