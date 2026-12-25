@@ -2,12 +2,14 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import t as student_t
 
 from solvers.novartis import build_notebook, evaluate, pipeline
-from solvers.novartis.features import (COMPACT, EVENT, ID, MEASURED, STUDY, TABLES, TIME, build_features,
+from solvers.novartis.features import (COMPACT, EVENT, ID, INTERVAL, MEASURED, STUDY, TABLES, TIME, build_features,
                                        model_columns, recency)
-from solvers.novartis.models import (CoxLoss, HorizonTrees, MartingaleForest, PairLoss, Prep, Ridge, SurvivalForest,
-                                     XGBSurvival, c_index, comparable, nelson_aalen, rank_score)
+from solvers.novartis.models import (ClinicalScore, CoxLoss, HorizonTrees, MartingaleForest, PairLoss, Prep, Ridge,
+                                     StudentAFT, SurvivalForest, XGBSurvival, c_index, comparable, nelson_aalen,
+                                     rank_score)
 
 
 def fake_patients(n, seed=0, study=None, labels=True):
@@ -56,10 +58,11 @@ def write_split(root, split, d, tables, skip=()):
 
 def quick_members():
     return {"cat_compact": (lambda: HorizonTrees(rounds=8, horizons=(300, 600), threads=1), "compact"),
-            "pair_compact": (lambda: Ridge("pair", 1.5), "compact+measured"),
-            "cox_wide": (lambda: Ridge("cox", 1.0), "wide"),
+            "pair_linear": (lambda: Ridge("pair", 0.6), "compact+measured+interval"),
+            "student_linear": (lambda: StudentAFT(0.6), "compact+measured+interval"),
             "aft_compact": (lambda: XGBSurvival("aft", rounds=10, seeds=(0,), threads=1), "compact"),
-            "forest_wide": (lambda: MartingaleForest(20, 10, threads=1), "wide")}
+            "student_kernel": (lambda: StudentAFT(0.015, "poly2"), "compact+interval"),
+            "clinical": (ClinicalScore, "wide")}
 
 
 def test_c_index_follows_the_competition_rules():
@@ -80,6 +83,17 @@ def test_loss_gradients_match_finite_differences(loss):
     np.testing.assert_allclose(f(s)[1], num, atol=1e-7)
 
 
+def test_student_objective_matches_scipy_and_finite_differences():
+    rng = np.random.default_rng(0)
+    P, y, e = rng.normal(size=(30, 3)), rng.normal(6, 2, 30), rng.integers(0, 2, 30).astype(bool)
+    f, th = StudentAFT(l2=0.3).objective(P, y, e), np.array([0.4, -0.2, 0.1, 5.5, 0.3])
+    z = (y - 5.5 + P @ th[:3]) / np.exp(0.3)
+    want = -np.where(e, student_t.logpdf(z, 2) - 0.3, student_t.logsf(z, 2)).mean() + 0.15 * th[:3] @ th[:3]
+    assert f(th)[0] == pytest.approx(want)
+    num = [(f(th + 1e-5 * u)[0] - f(th - 1e-5 * u)[0]) / 2e-5 for u in np.eye(5)]
+    np.testing.assert_allclose(f(th)[1], num, atol=1e-7)
+
+
 def test_nelson_aalen_by_hand():
     np.testing.assert_allclose(nelson_aalen([1, 2, 2, 3], [1, 1, 0, 1], [0, 1, 2, 9]), [0, 1 / 4, 7 / 12, 19 / 12])
 
@@ -93,12 +107,20 @@ def test_recency_and_prep():
 def test_features_ignore_labels_row_order_and_the_other_patients():
     d, tabs = fake_patients(60)
     X, groups = build_features(d, tabs)
-    assert set(groups) == set(X) and set(COMPACT + MEASURED) <= set(X)
+    assert set(groups) == set(X) and set(COMPACT + MEASURED + INTERVAL) <= set(X)
     assert not np.isinf(X.to_numpy(float)).any()
     Y, _ = build_features(d.drop(columns=[TIME, EVENT]).iloc[::-1], {k: t.iloc[::-1] for k, t in tabs.items()})
     pd.testing.assert_frame_equal(X, Y.loc[X.index], check_exact=False)
     one, _ = build_features(d.iloc[[7]], {k: t[t[ID] == d[ID][7]] for k, t in tabs.items()})
     pd.testing.assert_frame_equal(X.iloc[[7]], one, check_exact=False)
+
+
+def test_time_from_diagnosis_to_relapse_counts_only_for_relapsed_patients():
+    d, tabs = fake_patients(6)
+    d = d.assign(STAGEINIT=[2, 2, 2, 2, 8, np.nan], STAGEINITDAY=[-365.25, -4 * 365.25, -10 * 365.25, -30 * 365.25, -10, -400])
+    X, _ = build_features(d, tabs)
+    np.testing.assert_allclose(X["relapse_years"], [1, 4, 10, 20, 0, 400 / 365.25])        # capped at 20
+    assert list(X["relapse_2y"]) == [1, 0, 0, 0, 0, 0] and list(X["relapse_5y"]) == [1, 1, 0, 0, 0, 0]
 
 
 def test_visits_after_day_99_are_never_used():
@@ -118,6 +140,7 @@ def test_columns_a_trial_records_differently_stay_out_of_the_models():
 
 @pytest.mark.parametrize("make", [
     lambda: Ridge("cox", 1.0), lambda: Ridge("pair", 0.3), lambda: Ridge("cox", 0.01, "poly2", 0.8),
+    lambda: StudentAFT(1.0), lambda: StudentAFT(0.015, "poly2"),
     lambda: XGBSurvival("cox", rounds=40, seeds=(0,), threads=1),
     lambda: XGBSurvival("aft", rounds=60, seeds=(0,), threads=1),
     lambda: MartingaleForest(60, 10, threads=1), lambda: SurvivalForest(40, 15, threads=1),
@@ -178,9 +201,13 @@ def test_a_broken_member_is_reported_and_left_out():
         def fit(self, X, t, e):
             raise RuntimeError("no such library")
     train, test = fake_patients(150, seed=1), fake_patients(10, seed=2, labels=False)
-    lines, members = [], {"cat_compact": (Broken, "compact"), "cox_wide": (lambda: Ridge("cox", 1.0), "wide")}
+    lines, members = [], {"cat_compact": (Broken, "compact"), "pair_linear": (lambda: Ridge("pair", 1.0), "wide")}
     out = pipeline.fit_predict(*train, *test, members=members, log=lines.append)
     assert any("WARNING: cat_compact" in x for x in lines) and out["prediction"].nunique() > 1
+
+
+def test_every_weight_belongs_to_a_member():
+    assert all(set(w) <= set(pipeline.MEMBERS) and set(w) <= set(quick_members()) for w in pipeline.WEIGHTS.values())
 
 
 def test_rank_score_is_symmetric():

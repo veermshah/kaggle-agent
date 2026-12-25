@@ -38,6 +38,8 @@ COMPACT = ["age", "postmeno", "denovo", "dx_log", "meta", "locally_adv", *(f"sit
            "ecog_base", "ecog_last", "ecog_max", "clock_end", "clock_start", "clock_first", "clock_rad", "clock_sur",
            "clock_relapse", "clock_progressed", "clock_adjuvant", "med_within_1y", "med_within_6m", "progressed_1y",
            "med_other_setting", "pretreated"]
+# For the linear models: how long the disease stayed away, with steps at the usual 2 and 5 years. Trees find such cuts.
+INTERVAL = ["relapse_years", "relapse_2y", "relapse_5y"]
 MEASURED = ["pulsep_mean", "sbp_mean", "hr_mean", "bmi_mean", "weight_pct", "qtc_mean", "qol_global_mean",
             "qol_function_mean", "qol_symptoms_mean", "br_symptoms_mean", "br_function_mean", "ecog_mean"]
 
@@ -121,6 +123,9 @@ def build_features(base: pd.DataFrame, tables: dict) -> tuple[pd.DataFrame, dict
     add("patient", age=b["AGEGROUP"], young=(b["AGEGROUP"] <= 2), old=(b["AGEGROUP"] >= 4), postmeno=b["MENOSTAT"])
     add("disease", stage_init=stage, denovo=denovo, grade=grade, dx_log=np.log1p(np.clip(dx, 0, None)),
         relapse_recency=np.where(stage < 8, recency(dx, 1095), 0.0), meta=b["META"], locally_adv=b["LOC"])
+    years = dx / 365.25                          # 0 for a patient whose disease had already spread at diagnosis
+    add("disease", relapse_years=np.where(stage == 8, 0.0, np.minimum(years, 20)),
+        relapse_2y=(stage < 8) & (years < 2), relapse_5y=(stage < 8) & (years < 5))
     site = b[[f"METALOC{k}" for k in range(1, 7)]]
     add("sites", **{f"site{k}": b[f"METALOC{k}"] for k in range(1, 7)}, n_sites=site.sum(axis=1, min_count=1))
     add("receptors", **{f"receptor{k}": b[f"RECSTATUS{k}"] for k in range(1, 4)})

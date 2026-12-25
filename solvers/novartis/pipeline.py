@@ -11,31 +11,32 @@ import time
 import numpy as np
 import pandas as pd
 
-from solvers.novartis.features import (COMPACT, EVENT, ID, MEASURED, STUDY, TIME, build_features, find_data_root,
-                                       load_split, model_columns)
-from solvers.novartis.models import ClinicalScore, HorizonTrees, MartingaleForest, Ridge, XGBSurvival, rank_score
+from solvers.novartis.features import (COMPACT, EVENT, ID, INTERVAL, MEASURED, STUDY, TIME, build_features,
+                                       find_data_root, load_split, model_columns)
+from solvers.novartis.models import ClinicalScore, HorizonTrees, Ridge, StudentAFT, XGBSurvival, rank_score
 
 # name: (model, columns). "wide" = every column that is not about how often something was recorded.
 MEMBERS = {
     "cat_compact": (lambda: HorizonTrees(seeds=(0, 1, 2)), "compact"),
-    "pair_compact": (lambda: Ridge("pair", 1.5), "compact+measured"),
-    "cox_wide": (lambda: Ridge("cox", 1.0), "wide"),
     "aft_compact": (lambda: XGBSurvival("aft", seeds=(0, 1, 2, 3)), "compact"),
-    "forest_wide": (lambda: MartingaleForest(n=1000, leaf=20), "wide"),
+    "pair_linear": (lambda: Ridge("pair", 0.6), "compact+measured+interval"),
+    "student_linear": (lambda: StudentAFT(0.6), "compact+measured+interval"),
+    "student_kernel": (lambda: StudentAFT(0.015, "poly2"), "compact+interval"),
     "clinical": (ClinicalScore, "wide"),
 }
 # Chosen on registry folds: near-equal votes, twice for the best single model. Finer tuning moved C by less than its
 # noise. The trial has no labels, so it gets the same blend plus one vote for the score that needs no training.
 WEIGHTS = {
-    2: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1},
-    1: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1, "clinical": 1},
+    2: {"cat_compact": 2, "aft_compact": 1, "pair_linear": 1, "student_linear": 1, "student_kernel": 1},
+    1: {"cat_compact": 2, "aft_compact": 1, "pair_linear": 1, "student_linear": 1, "student_kernel": 1, "clinical": 1},
 }
 
 
 def column_set(kind: str, X: pd.DataFrame, groups: dict) -> list:
     if kind == "wide":
         return model_columns(X, groups)
-    wanted = COMPACT + (MEASURED if kind == "compact+measured" else [])
+    extra = {"compact": [], "measured": MEASURED, "interval": INTERVAL}
+    wanted = COMPACT + [c for part in kind.split("+") for c in extra[part]]
     return [c for c in wanted if X[c].nunique() > 1]
 
 
