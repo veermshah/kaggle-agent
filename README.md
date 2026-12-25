@@ -41,7 +41,8 @@ python -m pytest tests    # ~3 minutes, no credentials needed
 `--system-site-packages` lets the venv reuse an already-installed CUDA build of PyTorch. If you have none,
 install one that matches your driver (e.g. `pip install torch --index-url https://download.pytorch.org/whl/cu128`
 for RTX 50-series). PyTorch is needed for
-the neural tabular families (`realmlp`, `tabm`, `gentf`) and the vision adapter; everything else runs without it.
+the neural tabular families (`realmlp`, `tabm`, `gentf`, `gpt2row`) and the vision adapter; everything else runs
+without it. `gpt2row` also needs `pip install tokenizers safetensors`.
 
 ### macOS and Linux
 
@@ -404,8 +405,8 @@ human confirmation for `validation reset`, `cleanup` and code approval; detailed
 ## Resources (tuned for an RTX 5070 Ti, 16 GB)
 
 `python main.py gpu` probes real GPU support once and caches it. On this machine, XGBoost (CUDA) and CatBoost
-(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP, TabM and GenTF always use the GPU when
-PyTorch has CUDA; without it they only run on up to 20,000 rows and are not proposed automatically. GPU is used automatically for GPU-capable families
+(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP, TabM, GenTF and gpt2row always use the
+GPU when PyTorch has CUDA; without it they only run on up to 20,000 rows (gpt2row: 1,000) and are not proposed automatically. GPU is used automatically for GPU-capable families
 when train has ≥ `gpu_min_rows` rows (smaller data is faster on CPU). Workers record peak RSS and GPU memory,
 heartbeat to the DB, and release VRAM by exiting. The vision adapter uses bf16 autocast and channels-last.
 `cleanup --yes` deletes model binaries outside the top N (predictions are kept). Disk headroom is checked
@@ -428,7 +429,7 @@ nohup setsid python3 spark_guard.py --log run.log -- python train.py > /dev/null
 | folds / seed | 5 / 42 | standard bias–variance trade-off |
 | holdout | 10% if ≥2000 rows | detects selection overfitting without starving small datasets |
 | GPU / CPU slots | 1 / 1 | one GPU-heavy job at a time; boosting libraries already use all cores |
-| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5; `gentf` gets 4 h per seed (`resources.max_seconds_by_model`) |
+| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5; `gentf` gets 4 h and `gpt2row` 8 h per seed (`resources.max_seconds_by_model`) |
 | loop budget | 24 h / 200 experiments | |
 | improvement threshold | auto: 1 standard error of the paired fold differences, at least 0.001% of the score | follows the data's noise |
 | arm patience | 3 | |
@@ -444,7 +445,7 @@ config/                defaults.yaml (+ optional local.yaml)
 core/                  settings, workspace, compliance gates, resources/GPU, process control, versioning
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
-models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF), vision (PyTorch)
+models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF/GPT-2), vision (PyTorch)
 experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy,
