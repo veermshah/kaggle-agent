@@ -42,21 +42,21 @@ def read_one(adapter, base, test_csv, out, dtype="float16"):
     """Run one reader over the test set (own process). Large 4-bit models are spread over both cards."""
     import torch
 
+    from . import bicluster, reader
     from .grouping import group_passages
-    from .reader import Config, Tokens, combine, load_adapter, new_reader, predict, tokenizer_for
 
-    cfg = Config(**json.loads((Path(adapter) / "meta.json").read_text())["config"])
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    cfg.pack_tokens = 1536
-    if device == "cuda" and cfg.params_b > 8:
-        cfg.quant = "nf4"                                # 16 GB cards; adapters trained in bf16 still fit
-    model = new_reader(cfg, device, base, getattr(torch, dtype) if device == "cuda" else None, train=False,
-                       device_map="auto" if cfg.params_b > 20 and torch.cuda.device_count() > 1 else None)
-    load_adapter(model, adapter)
     t = pd.read_csv(test_csv)
-    tokens = Tokens(tokenizer_for(cfg, base), t.text, cfg)
-    groups = group_passages(t.text.fillna(""), max_size=cfg.max_group) if cfg.mode == "joint" else [[i] for i in range(len(t))]
-    np.save(out, combine(*predict(model, tokens, groups, cfg), cfg.centred_weight))
+    texts = t.text.fillna("")
+    cuda = torch.cuda.is_available()
+    ours = "config" in json.loads((Path(adapter) / "meta.json").read_text())        # else a published bi-cluster reader
+    conf = json.loads((Path(base) / "config.json").read_text()) if base else {}
+    layers = (conf.get("text_config") or conf).get("num_hidden_layers", 0)
+    # 16 GB cards: 4 bits; models of 14B and more are spread over both when there are two
+    model, tokens, cfg = (bicluster.load_ours if ours else bicluster.load)(
+        adapter, texts, "cuda" if cuda else "cpu", base, quant="nf4" if cuda else "none", dtype=getattr(torch, dtype) if cuda else None,
+        device_map="auto" if cuda and layers >= 40 and torch.cuda.device_count() > 1 else None, pack_tokens=1536)
+    groups = group_passages(texts, max_size=cfg.max_group) if cfg.mode == "joint" else [[i] for i in range(len(t))]
+    np.save(out, reader.combine(*reader.predict(model, tokens, groups, cfg), cfg.centred_weight))
 
 
 def main(argv=None):

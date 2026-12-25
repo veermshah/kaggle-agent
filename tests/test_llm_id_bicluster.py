@@ -186,3 +186,34 @@ def test_a_published_reader_can_be_trained_further_and_resumed(tmp_path, monkeyp
     monkeypatch.setattr(reader, "tokenizer_for", lambda *a: WordTokenizer())
     model, tokens, cfg = bicluster.load_ours(tmp_path / "out", TEXTS, "cpu")
     assert cfg.layout == "cluster" and not np.allclose(reader.predict(model, tokens, GROUPS, cfg)[0], first, atol=1e-3)
+
+
+@pytest.mark.parametrize("kind", ["published", "ours", "ours in their layout"])
+def test_the_notebook_reads_every_kind_of_reader_in_its_own_layout(tmp_path, monkeypatch, kind):
+    import dataclasses
+    import pandas as pd
+    from solvers.llm_id import bicluster, infer, reader
+    monkeypatch.setattr(reader, "load_backbone", lambda c, *a: reader.trim(backbone(), 3))
+    tokenizer = WordTokenizer()
+    monkeypatch.setattr(reader, "tokenizer_for", lambda *a: tokenizer)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    pd.DataFrame({"id": range(6), "text": TEXTS}).to_csv(tmp_path / "test.csv", index=False)
+    if kind == "published":
+        monkeypatch.setattr(bicluster, "layout_for", lambda t: {k: CFG[k] for k in ("header_ids", "open_ids_list", "close_ids")})
+        checkpoint(tmp_path / "r", backbone())
+        model, tokens, cfg = bicluster.load(tmp_path / "r", TEXTS, "cpu")
+    else:
+        cfg = reader.Config(quant="none", rank=4, alpha=8, depths=2, dropout=0.0)
+        if "their" in kind:
+            cfg = dataclasses.replace(reader.PRESETS["spark-cluster-qwen14b"], rank=4, alpha=8)
+        model = reader.new_reader(cfg, "cpu", train=False)
+        g = torch.Generator().manual_seed(3)
+        for p in reader.trainable(model).values():
+            p.data += 0.1 * torch.randn(p.shape, generator=g)
+        reader.save_adapter(model, tmp_path / "r", cfg)
+        model.eval()
+        tokens = reader.make_tokens(tokenizer, TEXTS, cfg)
+    from solvers.llm_id.grouping import group_passages
+    want = reader.combine(*reader.predict(model, tokens, group_passages(TEXTS), cfg), cfg.centred_weight)
+    infer.read_one(tmp_path / "r", None, tmp_path / "test.csv", tmp_path / "out.npy")
+    assert np.allclose(np.load(tmp_path / "out.npy"), want, atol=1e-4)
