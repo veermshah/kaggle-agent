@@ -130,6 +130,14 @@ class Ridge:
         lin = A @ B.T / A.shape[1]
         return lin if self.kernel is None else self.mix * lin + (1 - self.mix) * lin ** 2
 
+    def _solve(self, P, t, e):
+        loss = LOSSES[self.loss](t, e)
+
+        def objective(w):
+            v, g = loss(P @ w)
+            return v + 0.5 * self.l2 * w @ w, P.T @ g + self.l2 * w
+        return minimize(objective, np.zeros(P.shape[1]), jac=True, method="L-BFGS-B", options={"maxiter": 300}).x
+
     def fit(self, X, t, e):
         self.prep = Prep().fit(X)
         Z = self.prep(X)
@@ -143,12 +151,7 @@ class Ridge:
             keep = val > val.max() * 1e-6
             P = vec[:, keep] * np.sqrt(val[keep])
             self.back = vec[:, keep] / np.sqrt(val[keep])
-        loss = LOSSES[self.loss](t, e)
-
-        def objective(w):
-            v, g = loss(P @ w)
-            return v + 0.5 * self.l2 * w @ w, P.T @ g + self.l2 * w
-        self.w = minimize(objective, np.zeros(P.shape[1]), jac=True, method="L-BFGS-B", options={"maxiter": 300}).x
+        self.w = self._solve(P, t, e)
         return self
 
     def predict(self, X):
@@ -157,6 +160,37 @@ class Ridge:
             return Z @ self.w
         K = self._gram(Z, self.Z) - self.mean
         return (K - K.mean(1, keepdims=True)) @ (self.back @ self.w)
+
+
+class StudentAFT(Ridge):
+    """Penalised accelerated failure time model: log time = b - risk + sigma * noise, where the noise is Student's t with
+    2 degrees of freedom. Its heavy tails keep a few unexpectedly early events from steering the fit. The idea is from a
+    forum post by najiama; the code is our own."""
+
+    def __init__(self, l2=0.6, kernel=None, mix=0.5):
+        super().__init__(None, l2, kernel, mix)
+
+    def objective(self, P, y, e):
+        """Mean negative log likelihood of (weights, b, log sigma) for log times y, with its gradient."""
+        n, p = P.shape
+
+        def f(th):
+            w, sigma = th[:p], np.exp(th[p + 1])
+            z = (y - th[p] + P @ w) / sigma
+            q = 2 + z * z
+            r = np.sqrt(q)
+            tail = 1 / (r * (r + np.abs(z)))                         # P(noise > |z|), written without cancellation
+            surv = np.where(z > 0, tail, 1 - tail)
+            value = np.where(e, th[p + 1] + 1.5 * np.log(q), -np.log(surv)).mean() + 0.5 * self.l2 * w @ w
+            dz = np.where(e, 3 * z / q, q ** -1.5 / surv)
+            return value, np.r_[P.T @ dz / sigma / n + self.l2 * w, -dz.mean() / sigma, (e - dz * z).mean()]
+        return f
+
+    def _solve(self, P, t, e):
+        y, e = np.log(np.asarray(t, float)), np.asarray(e).astype(bool)
+        start = np.r_[np.zeros(P.shape[1]), np.median(y), 0.0]
+        th = minimize(self.objective(P, y, e), start, jac=True, method="L-BFGS-B", options={"maxiter": 400}).x
+        return th[:-2]
 
 
 class ClinicalScore:

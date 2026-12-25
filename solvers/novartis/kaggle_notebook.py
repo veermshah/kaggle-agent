@@ -46,6 +46,8 @@ COMPACT = ["age", "postmeno", "denovo", "dx_log", "meta", "locally_adv", *(f"sit
            "ecog_base", "ecog_last", "ecog_max", "clock_end", "clock_start", "clock_first", "clock_rad", "clock_sur",
            "clock_relapse", "clock_progressed", "clock_adjuvant", "med_within_1y", "med_within_6m", "progressed_1y",
            "med_other_setting", "pretreated"]
+# For the linear models: how long the disease stayed away, with steps at the usual 2 and 5 years. Trees find such cuts.
+INTERVAL = ["relapse_years", "relapse_2y", "relapse_5y"]
 MEASURED = ["pulsep_mean", "sbp_mean", "hr_mean", "bmi_mean", "weight_pct", "qtc_mean", "qol_global_mean",
             "qol_function_mean", "qol_symptoms_mean", "br_symptoms_mean", "br_function_mean", "ecog_mean"]
 
@@ -129,6 +131,9 @@ def build_features(base: pd.DataFrame, tables: dict) -> tuple[pd.DataFrame, dict
     add("patient", age=b["AGEGROUP"], young=(b["AGEGROUP"] <= 2), old=(b["AGEGROUP"] >= 4), postmeno=b["MENOSTAT"])
     add("disease", stage_init=stage, denovo=denovo, grade=grade, dx_log=np.log1p(np.clip(dx, 0, None)),
         relapse_recency=np.where(stage < 8, recency(dx, 1095), 0.0), meta=b["META"], locally_adv=b["LOC"])
+    years = dx / 365.25                          # 0 for a patient whose disease had already spread at diagnosis
+    add("disease", relapse_years=np.where(stage == 8, 0.0, np.minimum(years, 20)),
+        relapse_2y=(stage < 8) & (years < 2), relapse_5y=(stage < 8) & (years < 5))
     site = b[[f"METALOC{k}" for k in range(1, 7)]]
     add("sites", **{f"site{k}": b[f"METALOC{k}"] for k in range(1, 7)}, n_sites=site.sum(axis=1, min_count=1))
     add("receptors", **{f"receptor{k}": b[f"RECSTATUS{k}"] for k in range(1, 4)})
@@ -363,6 +368,14 @@ class Ridge:
         lin = A @ B.T / A.shape[1]
         return lin if self.kernel is None else self.mix * lin + (1 - self.mix) * lin ** 2
 
+    def _solve(self, P, t, e):
+        loss = LOSSES[self.loss](t, e)
+
+        def objective(w):
+            v, g = loss(P @ w)
+            return v + 0.5 * self.l2 * w @ w, P.T @ g + self.l2 * w
+        return minimize(objective, np.zeros(P.shape[1]), jac=True, method="L-BFGS-B", options={"maxiter": 300}).x
+
     def fit(self, X, t, e):
         self.prep = Prep().fit(X)
         Z = self.prep(X)
@@ -376,12 +389,7 @@ class Ridge:
             keep = val > val.max() * 1e-6
             P = vec[:, keep] * np.sqrt(val[keep])
             self.back = vec[:, keep] / np.sqrt(val[keep])
-        loss = LOSSES[self.loss](t, e)
-
-        def objective(w):
-            v, g = loss(P @ w)
-            return v + 0.5 * self.l2 * w @ w, P.T @ g + self.l2 * w
-        self.w = minimize(objective, np.zeros(P.shape[1]), jac=True, method="L-BFGS-B", options={"maxiter": 300}).x
+        self.w = self._solve(P, t, e)
         return self
 
     def predict(self, X):
@@ -390,6 +398,37 @@ class Ridge:
             return Z @ self.w
         K = self._gram(Z, self.Z) - self.mean
         return (K - K.mean(1, keepdims=True)) @ (self.back @ self.w)
+
+
+class StudentAFT(Ridge):
+    """Penalised accelerated failure time model: log time = b - risk + sigma * noise, where the noise is Student's t with
+    2 degrees of freedom. Its heavy tails keep a few unexpectedly early events from steering the fit. The idea is from a
+    forum post by najiama; the code is our own."""
+
+    def __init__(self, l2=0.6, kernel=None, mix=0.5):
+        super().__init__(None, l2, kernel, mix)
+
+    def objective(self, P, y, e):
+        """Mean negative log likelihood of (weights, b, log sigma) for log times y, with its gradient."""
+        n, p = P.shape
+
+        def f(th):
+            w, sigma = th[:p], np.exp(th[p + 1])
+            z = (y - th[p] + P @ w) / sigma
+            q = 2 + z * z
+            r = np.sqrt(q)
+            tail = 1 / (r * (r + np.abs(z)))                         # P(noise > |z|), written without cancellation
+            surv = np.where(z > 0, tail, 1 - tail)
+            value = np.where(e, th[p + 1] + 1.5 * np.log(q), -np.log(surv)).mean() + 0.5 * self.l2 * w @ w
+            dz = np.where(e, 3 * z / q, q ** -1.5 / surv)
+            return value, np.r_[P.T @ dz / sigma / n + self.l2 * w, -dz.mean() / sigma, (e - dz * z).mean()]
+        return f
+
+    def _solve(self, P, t, e):
+        y, e = np.log(np.asarray(t, float)), np.asarray(e).astype(bool)
+        start = np.r_[np.zeros(P.shape[1]), np.median(y), 0.0]
+        th = minimize(self.objective(P, y, e), start, jac=True, method="L-BFGS-B", options={"maxiter": 400}).x
+        return th[:-2]
 
 
 class ClinicalScore:
@@ -544,24 +583,25 @@ import pandas as pd
 # name: (model, columns). "wide" = every column that is not about how often something was recorded.
 MEMBERS = {
     "cat_compact": (lambda: HorizonTrees(seeds=(0, 1, 2)), "compact"),
-    "pair_compact": (lambda: Ridge("pair", 1.5), "compact+measured"),
-    "cox_wide": (lambda: Ridge("cox", 1.0), "wide"),
     "aft_compact": (lambda: XGBSurvival("aft", seeds=(0, 1, 2, 3)), "compact"),
-    "forest_wide": (lambda: MartingaleForest(n=1000, leaf=20), "wide"),
+    "pair_linear": (lambda: Ridge("pair", 0.6), "compact+measured+interval"),
+    "student_linear": (lambda: StudentAFT(0.6), "compact+measured+interval"),
+    "student_kernel": (lambda: StudentAFT(0.015, "poly2"), "compact+interval"),
     "clinical": (ClinicalScore, "wide"),
 }
 # Chosen on registry folds: near-equal votes, twice for the best single model. Finer tuning moved C by less than its
 # noise. The trial has no labels, so it gets the same blend plus one vote for the score that needs no training.
 WEIGHTS = {
-    2: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1},
-    1: {"cat_compact": 2, "aft_compact": 1, "pair_compact": 1, "cox_wide": 1, "forest_wide": 1, "clinical": 1},
+    2: {"cat_compact": 2, "aft_compact": 1, "pair_linear": 1, "student_linear": 1, "student_kernel": 1},
+    1: {"cat_compact": 2, "aft_compact": 1, "pair_linear": 1, "student_linear": 1, "student_kernel": 1, "clinical": 1},
 }
 
 
 def column_set(kind: str, X: pd.DataFrame, groups: dict) -> list:
     if kind == "wide":
         return model_columns(X, groups)
-    wanted = COMPACT + (MEASURED if kind == "compact+measured" else [])
+    extra = {"compact": [], "measured": MEASURED, "interval": INTERVAL}
+    wanted = COMPACT + [c for part in kind.split("+") for c in extra[part]]
     return [c for c in wanted if X[c].nunique() > 1]
 
 
