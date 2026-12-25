@@ -1,0 +1,141 @@
+"""The loader for the published bi-cluster readers, against a forward pass written separately and the slow way."""
+import json
+
+import numpy as np
+import pytest
+
+from solvers.llm_id.labels import K, LABELS
+from tests.test_llm_id import WordTokenizer
+
+torch = pytest.importorskip("torch")
+tf = pytest.importorskip("transformers")
+F = torch.nn.functional
+
+LAYERS, R, ALPHA = [2, 3], 4, 8
+CFG = {"layers": LAYERS, "max_pass_len": 30, "max_cluster_k": 4, "is_bidirectional": True, "cluster_cross_attn": True, "header_ids": [7, 8, 9],
+       "open_ids_list": [[11, 20 + i] for i in range(8)], "close_ids": [12, 13, 1], "pool_mode": "eos_mean", "l2_last": True,
+       "bessel_center": True, "block_scale": 0.25, "r": R, "alpha": ALPHA, "keep": 3}
+TEXTS = ["the cat sat on a mat", "dogs run far and fast today", "rain falls", "one two three four five six seven", "blue sky", "a b c d e f"]
+GROUPS = [[0, 1, 2], [3, 4], [5]]
+
+
+def backbone(family="qwen"):
+    torch.manual_seed(0)
+    kw = dict(vocab_size=512, hidden_size=32, intermediate_size=64, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
+              attn_implementation="sdpa")
+    if family == "phi":
+        return tf.Phi3Model(tf.Phi3Config(**kw, pad_token_id=0, eos_token_id=1, bos_token_id=1)).eval()
+    return tf.Qwen3Model(tf.Qwen3Config(**kw, head_dim=8)).eval()
+
+
+def checkpoint(folder, model, prefix="base_model.model.", **changes):
+    """Random weights in the layout of the published folders."""
+    from safetensors.torch import save_file
+    g = torch.Generator().manual_seed(1)
+    lora = {}
+    for name, m in model.layers.named_modules():
+        if isinstance(m, torch.nn.Linear):
+            lora[f"{prefix}layers.{name}.lora_A.weight"] = torch.randn(R, m.in_features, generator=g) * 0.1
+            lora[f"{prefix}layers.{name}.lora_B.weight"] = torch.randn(m.out_features, R, generator=g) * 0.1
+    d, n = 32, len(LAYERS)
+    heads = {f"{h}.{p}": torch.randn(*s, generator=g) for h in ("plain", "centered") for p, s in (("weight", (K, 2 * n * d)), ("bias", (K,)))}
+    for kind in ("eos_norms", "mean_norms"):
+        for i in range(n):
+            heads[f"{kind}.{i}.weight"], heads[f"{kind}.{i}.bias"] = 1 + 0.3 * torch.randn(d, generator=g), 0.3 * torch.randn(d, generator=g)
+    (folder / "adapter").mkdir(parents=True)
+    save_file(lora, str(folder / "adapter" / "adapter_model.safetensors"))
+    save_file(heads, str(folder / "heads.safetensors"))
+    (folder / "adapter" / "adapter_config.json").write_text(json.dumps({"r": R, "lora_alpha": ALPHA, "use_rslora": False, "use_dora": False}))
+    (folder / "meta.json").write_text(json.dumps({"labels": sorted(LABELS), "cfg": {**CFG, **changes}, "fold": "final"}))
+    return lora, heads
+
+
+def slow_reference(model, lora, heads):
+    """One cluster at a time, LoRA merged into the weights, states taken by hooks: shares no code with the solver."""
+    mods = dict(model.named_modules())
+    for k, A in lora.items():
+        if ".lora_A." in k:
+            mods[k.split("base_model.model.")[1].split(".lora_A")[0]].weight.data += lora[k.replace("lora_A", "lora_B")] @ A * (ALPHA / R)
+    tok, plain, centred = WordTokenizer(), {}, {}
+    for g in GROUPS:
+        ids, where = list(CFG["header_ids"]), []
+        for j, i in enumerate(g):
+            ids += CFG["open_ids_list"][j]
+            words = tok(TEXTS[i])["input_ids"]
+            where.append((len(ids), len(ids) + len(words), len(ids) + len(words) + 2))
+            ids += words + CFG["close_ids"]
+        got = {}
+        hooks = [model.layers[1].register_forward_hook(lambda m, a, o: got.update({2: (o[0] if isinstance(o, tuple) else o)[0]})),
+                 model.norm.register_forward_hook(lambda m, a, o: got.update({3: o[0]}))]
+        with torch.no_grad():
+            model(input_ids=torch.tensor([ids]), attention_mask=torch.ones(1, 1, len(ids), len(ids), dtype=torch.bool), use_cache=False)
+        [h.remove() for h in hooks]
+        z = []
+        for s, e, x in where:
+            eos = [F.layer_norm(got[d][x], (32,), heads[f"eos_norms.{i}.weight"], heads[f"eos_norms.{i}.bias"]) for i, d in enumerate(LAYERS)]
+            mean = [F.layer_norm(got[d][s:e].mean(0), (32,), heads[f"mean_norms.{i}.weight"], heads[f"mean_norms.{i}.bias"]) for i, d in enumerate(LAYERS)]
+            z.append(torch.cat(eos + mean) * 0.25)
+        z = torch.stack(z)
+        c = (z - z.mean(0)) * (len(g) / max(len(g) - 1, 1)) ** 0.5
+        for n, i in enumerate(g):
+            plain[i] = heads["plain.weight"] @ z[n] + heads["plain.bias"]
+            centred[i] = heads["centered.weight"] @ c[n] + heads["centered.bias"]
+    order = [sorted(LABELS).index(name) for name in LABELS]                      # the files list the models alphabetically
+    return [torch.stack([v[i] for i in range(len(TEXTS))])[:, order].log_softmax(-1).numpy() for v in (plain, centred)]
+
+
+@pytest.mark.parametrize("family,merge", [("qwen", False), ("qwen", True), ("phi", False)])
+def test_published_reader_matches_a_separate_forward(tmp_path, family, merge):
+    from solvers.llm_id import bicluster, reader
+    lora, heads = checkpoint(tmp_path / "r", backbone(family))
+    model, tokens, cfg = bicluster.load(tmp_path / "r", TEXTS, "cpu", backbone=backbone(family), tokenizer=WordTokenizer(), merge=merge)
+    plain, centred, multi = reader.predict(model, tokens, GROUPS, cfg)
+    a, b = slow_reference(backbone(family), lora, heads)
+    assert multi.tolist() == [True] * 5 + [False]
+    assert np.allclose(plain, a, atol=2e-4) and np.allclose(centred[:5], b[:5], atol=2e-4)
+    reader.check_joint(model, tokens)
+
+
+def test_every_wrong_reading_changes_the_scores(tmp_path):
+    """The comparison above must be able to fail: each known mistake moves the scores far beyond its tolerance."""
+    from solvers.llm_id import bicluster, reader
+    checkpoint(tmp_path / "r", backbone())
+    model, tokens, cfg = bicluster.load(tmp_path / "r", TEXTS, "cpu", backbone=backbone(), tokenizer=WordTokenizer())
+    right = reader.predict(model, tokens, GROUPS, cfg)[0]
+    assert set(bicluster.MISTAKES) == {"causal mask", "passages apart", "positions restart", "blocks interleaved", "last token, not <eos>"}
+    for name in bicluster.MISTAKES:
+        with bicluster.mistake(name, model, tokens):
+            wrong = reader.predict(model, tokens, GROUPS, cfg)[0]
+        assert np.abs(wrong - right).max() > 0.02, name
+    assert np.array_equal(reader.predict(model, tokens, GROUPS, cfg)[0], right)       # and leaves nothing behind
+
+
+def test_a_checkpoint_that_does_not_fit_is_refused(tmp_path):
+    from solvers.llm_id import bicluster
+    from safetensors.torch import load_file, save_file
+    load = lambda f: bicluster.load(f, TEXTS, "cpu", backbone=backbone(), tokenizer=WordTokenizer())
+    checkpoint(tmp_path / "a", backbone(), pool_mode="mean")
+    with pytest.raises(ValueError, match="pool_mode"):
+        load(tmp_path / "a")
+    checkpoint(tmp_path / "b", backbone())
+    path = tmp_path / "b" / "adapter" / "adapter_model.safetensors"
+    state = load_file(str(path))
+    state.pop(next(iter(state)))
+    save_file(state, str(path))
+    with pytest.raises(ValueError, match="does not fit"):
+        load(tmp_path / "b")
+
+
+def test_our_own_readers_are_read_the_same_way(tmp_path, monkeypatch):
+    from solvers.llm_id import bicluster, reader
+    cfg = reader.Config(quant="none", rank=4, alpha=8, depths=2, dropout=0.0)
+    monkeypatch.setattr(reader, "load_backbone", lambda c, *a: reader.trim(backbone(), 2))
+    monkeypatch.setattr(reader, "tokenizer_for", lambda *a: WordTokenizer())
+    model = reader.new_reader(cfg, "cpu", train=False)
+    for p in reader.trainable(model).values():
+        p.data += 0.05 * torch.randn(p.shape, generator=torch.Generator().manual_seed(2))
+    reader.save_adapter(model, tmp_path / "r", cfg)
+    want = reader.predict(model, reader.Tokens(WordTokenizer(), TEXTS, cfg), GROUPS, cfg)[0]
+    for merge in (False, True):
+        again, tokens, c = bicluster.load_ours(tmp_path / "r", TEXTS, "cpu", merge=merge)
+        assert np.allclose(reader.predict(again, tokens, GROUPS, c)[0], want, atol=2e-4)
