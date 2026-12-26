@@ -1,0 +1,1474 @@
+/*
+ * Look: a race at an athletics track, seen from above. Every team on the leaderboard is a dot on the track and the
+ * agent is the yellow one. The track is the one loud element. Its six lane colours come back wherever something is
+ * running, yellow always means the agent or a new best, and the rest stays quiet.
+ */
+
+:root {
+  color-scheme: light dark;
+  /* Outside lane first. RaceTrack.tsx draws with the same six. */
+  --lane-1: #ee6a2c;
+  --lane-2: #f5a11d;
+  --lane-3: #6db33f;
+  --lane-4: #1fa07a;
+  --lane-5: #2c8bd4;
+  --lane-6: #1c4e9e;
+  --sky: #8fd0f3;
+  --navy: #0e2a47;
+  --paper: #ffffff;
+  --tint: #eff7fc;
+  --band: #d9ecf8;
+  --line: #a9cbe0;
+  --ink: #1c4e9e;
+  --text: #0e2a47;
+  --quiet: #4a6076;
+  --fill: #0e2a47;
+  --on-fill: #ffffff;
+  --mark: #ffd21f;
+  --on-mark: #0e2a47;
+  --bad: #b3261e;
+  --neutral-line: #7590a8;
+  --scoreboard: #0e2a47;
+  --shadow: 0 6px 24px rgb(14 42 71 / 0.2);
+  --gutter: clamp(1rem, 4vw, 3rem);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sky: #114b85;
+    --paper: #0b2a4a;
+    --tint: #10345a;
+    --band: #1b4672;
+    --line: #3d6a96;
+    --ink: #9ad4f7;
+    --text: #eef6fc;
+    --quiet: #b3cbe0;
+    --fill: #eef6fc;
+    --on-fill: #0b2a4a;
+    --bad: #ffab9c;
+    --neutral-line: #8aa9c6;
+    --scoreboard: #061c34;
+    --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--text);
+  font-family: var(--font-archivo), system-ui, sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  overflow-wrap: break-word;
+}
+
+time {
+  white-space: nowrap;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ol,
+ul,
+dl,
+dd,
+figure {
+  margin: 0;
+  padding: 0;
+}
+
+ol,
+ul {
+  list-style: none;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+h1,
+h2,
+.figure,
+.bib-number {
+  font-stretch: 66%;
+  font-weight: 900;
+}
+
+h1 {
+  font-size: clamp(2.75rem, 1.4rem + 4.6vw, 5.5rem);
+  letter-spacing: -0.01em;
+  line-height: 0.94;
+}
+
+h2 {
+  font-size: clamp(2.125rem, 1.6rem + 1.9vw, 3.25rem);
+  line-height: 1;
+}
+
+h3 {
+  font-size: 1.375rem;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+h4 {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+a {
+  color: var(--ink);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+}
+
+button,
+summary,
+select {
+  cursor: pointer;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--quiet);
+}
+
+.tabular,
+.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.number {
+  text-align: right;
+}
+
+.bad {
+  color: var(--bad);
+}
+
+.highlight {
+  padding: 0.05em 0.3em;
+  margin-inline: -0.3em;
+  border-radius: 3px;
+  background: var(--mark);
+  color: var(--on-mark);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.lead {
+  max-width: 62ch;
+}
+
+.empty {
+  max-width: 60ch;
+  color: var(--quiet);
+}
+
+/* Small print under an item. Gaps separate the parts, so no divider characters are needed. */
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1rem;
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.meta > :empty {
+  display: none;
+}
+
+.number .meta {
+  justify-content: flex-end;
+}
+
+.figure {
+  font-size: 4.5rem;
+  line-height: 0.9;
+}
+
+.button {
+  min-height: 2.75rem;
+  margin-top: 1.25rem;
+  padding: 0.5rem 1.125rem;
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.button:hover {
+  background: var(--band);
+}
+
+/* Page frame. Sections run edge to edge, and their padding keeps the content in one column. */
+
+.skip {
+  position: absolute;
+  z-index: 10;
+  left: 1rem;
+  top: -5rem;
+  padding: 0.75rem 1rem;
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.skip:focus {
+  top: 1rem;
+}
+
+.masthead,
+main > *,
+.footer {
+  padding-inline: max(var(--gutter), calc((100% - 78rem) / 2));
+}
+
+.masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.75rem;
+  background: var(--sky);
+}
+
+.masthead p {
+  font-weight: 800;
+}
+
+.masthead nav {
+  display: flex;
+  gap: clamp(1rem, 3vw, 2rem);
+}
+
+.masthead a {
+  padding-block: 0.5rem;
+  color: var(--text);
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(3.5rem, 7vw, 5.5rem);
+  padding-bottom: 5rem;
+}
+
+main > *,
+.split > *,
+.two-up > *,
+.standing > * {
+  min-width: 0;
+}
+
+section[id],
+section [id="how-title"] {
+  scroll-margin-top: 1.5rem;
+}
+
+.footer {
+  padding-block: 1.5rem 2.5rem;
+  background: var(--tint);
+  color: var(--quiet);
+}
+
+/* The race. --track-* repeat makeTrack() in lib/track.ts, so the text stays on the infield. */
+
+.hero {
+  --track-margin: 8px;
+  --track-lane: clamp(9px, calc(100vw / 70), 22px);
+  --track-inset: calc(var(--track-margin) + 6 * var(--track-lane));
+  position: relative;
+  padding-block: calc(var(--track-inset) + 3rem);
+  padding-right: calc(var(--track-inset) + 1rem);
+  background: var(--sky);
+}
+
+.track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.track canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.track-tag,
+.track-hover {
+  position: absolute;
+  padding: 0.125rem 0.625rem;
+  border-radius: 4px;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.track-tag {
+  background: var(--mark);
+  color: var(--on-mark);
+}
+
+.track-tag[data-side="below"] {
+  translate: -50% 0.5rem;
+}
+
+.track-tag[data-side="above"] {
+  translate: -50% calc(-100% - 0.5rem);
+}
+
+.track-tag[data-side="left"] {
+  translate: calc(-100% - 0.5rem) -50%;
+}
+
+.track-hover {
+  z-index: 2;
+  background: var(--navy);
+  color: #ffffff;
+  translate: 0.75rem -2.25rem;
+}
+
+.track-hover[data-flip] {
+  translate: calc(-100% - 0.75rem) -2.25rem;
+}
+
+.hero-field {
+  position: relative;
+  display: grid;
+  gap: 2.25rem;
+}
+
+.intro {
+  display: grid;
+  gap: 1.25rem;
+  max-width: 40rem;
+}
+
+.intro .lead {
+  font-size: 1.125rem;
+}
+
+.intro a {
+  color: inherit;
+}
+
+.standing-now {
+  display: grid;
+  justify-items: start;
+  gap: 1.5rem;
+}
+
+@media (min-width: 60rem) {
+  .hero {
+    --track-margin: 16px;
+    padding-right: calc(var(--track-inset) + clamp(3rem, 7vw, 8rem));
+  }
+
+  .hero-field {
+    grid-template-columns: minmax(0, 1fr) 19rem;
+    align-items: center;
+    gap: clamp(2rem, 4vw, 4rem);
+  }
+
+  .standing-now {
+    justify-items: center;
+  }
+}
+
+/* The number pinned to a runner's shirt. Paper stays white at night. */
+.bib {
+  position: relative;
+  width: min(100%, 19rem);
+  padding: 2.5rem 1.5rem 1.375rem;
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 0.875rem 1.625rem, var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 0.875rem) 1.625rem, var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at 0.875rem calc(100% - 0.875rem), var(--navy) 0 3px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 0.875rem) calc(100% - 0.875rem), var(--navy) 0 3px, transparent 3.5px),
+    #ffffff;
+  box-shadow: 0 3px 0 rgb(14 42 71 / 0.25);
+  color: var(--navy);
+  line-height: 1.35;
+  text-align: center;
+  rotate: -2deg;
+}
+
+.bib-lanes {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0.75rem;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(
+    to right,
+    var(--lane-1) 0 16.67%,
+    var(--lane-2) 0 33.33%,
+    var(--lane-3) 0 50%,
+    var(--lane-4) 0 66.67%,
+    var(--lane-5) 0 83.33%,
+    var(--lane-6) 0
+  );
+}
+
+.bib-number {
+  margin-bottom: 0.75rem;
+  font-size: 9rem;
+  letter-spacing: -0.02em;
+  line-height: 0.8;
+}
+
+.bib-number[data-long] {
+  font-size: 7rem;
+}
+
+.bib-note {
+  margin-top: 0.25rem;
+  color: #4a6076;
+  font-size: 0.9375rem;
+}
+
+.race-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 22rem;
+}
+
+.race-picker button {
+  min-height: 2.75rem;
+  padding: 0.375rem 1rem;
+  border: 2px solid var(--text);
+  border-radius: 99px;
+  background: none;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.race-picker button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--sky);
+}
+
+@media (min-width: 60rem) {
+  .race-picker {
+    justify-content: center;
+  }
+}
+
+/* What the agent is doing now */
+
+.training {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.training > p,
+.caption {
+  max-width: 68ch;
+}
+
+.training-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1.25rem;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+}
+
+.status-dot {
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  background: var(--mark);
+}
+
+[data-state="offline"] .status-dot {
+  border-color: var(--quiet);
+  background: none;
+}
+
+.lanes {
+  display: grid;
+  gap: 3px;
+  margin-block: 0.5rem;
+}
+
+.lane {
+  --lane: var(--lane-1);
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  align-items: center;
+}
+
+.lane:nth-child(6n + 2) {
+  --lane: var(--lane-2);
+}
+
+.lane:nth-child(6n + 3) {
+  --lane: var(--lane-3);
+}
+
+.lane:nth-child(6n + 4) {
+  --lane: var(--lane-4);
+}
+
+.lane:nth-child(6n + 5) {
+  --lane: var(--lane-5);
+}
+
+.lane:nth-child(6n) {
+  --lane: var(--lane-6);
+}
+
+.lane-name {
+  display: grid;
+  line-height: 1.3;
+}
+
+.lane-name span {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.lane-parts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.lane-parts > span {
+  display: grid;
+  place-items: center;
+  height: 3.25rem;
+  background: var(--lane);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.lane-parts > [data-role="test"] {
+  border: 2px dashed var(--lane);
+  background: none;
+}
+
+[data-status="graded"] .lane-parts > [data-role="test"] {
+  border-style: solid;
+}
+
+[data-status="testing"] .lane-parts > [data-role="test"] {
+  border: 0;
+  background: var(--mark);
+  color: var(--on-mark);
+}
+
+[data-status="waiting"] .lane-parts > [data-role="study"] {
+  background: color-mix(in srgb, var(--lane) 28%, var(--paper));
+}
+
+[data-status="waiting"] .lane-parts > [data-role="test"] {
+  color: var(--quiet);
+}
+
+/* One experiment, or one step, as a runner's dot */
+.bubble {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--neutral-line);
+  border-radius: 50%;
+}
+
+.bubble[data-role="done"] {
+  border-color: var(--lane-5);
+  background: var(--lane-5);
+}
+
+.bubble[data-role="now"],
+.bubble[data-role="best"] {
+  border-color: var(--text);
+  background: var(--mark);
+}
+
+.bubble[data-role="failed"] {
+  border-color: var(--bad);
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 1px),
+    var(--bad) calc(50% - 1px) calc(50% + 1px),
+    transparent calc(50% + 1px)
+  );
+}
+
+.recent {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.recent-bubbles,
+.steps-bubbles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.recent-bubbles .bubble {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+
+.key li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.steps {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.timing {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.875rem 1.25rem;
+}
+
+dt {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+dd {
+  font-weight: 700;
+}
+
+.other-jobs {
+  display: grid;
+  gap: 0.625rem;
+  padding-top: 1.25rem;
+  border-top: 2px solid var(--band);
+}
+
+.other-jobs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.125rem 1rem;
+}
+
+.laps {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.laps > [aria-hidden] {
+  display: flex;
+  gap: 2px;
+}
+
+.laps [aria-hidden] span {
+  width: 1.5rem;
+  height: 0.75rem;
+  background: var(--band);
+}
+
+.laps [aria-hidden] [data-done] {
+  background: var(--lane-5);
+}
+
+.notice {
+  color: var(--bad);
+}
+
+/* Definitions */
+
+.term {
+  padding: 0;
+  border: 0;
+  border-bottom: 2px dotted var(--ink);
+  background: none;
+  font-weight: inherit;
+  line-height: 1.25;
+  text-align: left;
+}
+
+.term:hover {
+  border-bottom-style: solid;
+}
+
+.definition {
+  position: fixed;
+  inset: auto;
+  width: min(22rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 1rem 1.125rem;
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+/* The computer, as the stadium's scoreboard: navy in both themes, so it brings its own colours. */
+
+.machine {
+  --paper: var(--scoreboard);
+  --band: #24486d;
+  --line: #4a7199;
+  --ink: #8fd0f3;
+  --text: #ffffff;
+  --quiet: #b9d2e6;
+  --neutral-line: #8aa9c6;
+  padding-block: clamp(2.25rem, 5vw, 3.5rem);
+  background: var(--paper);
+  color: var(--text);
+  display: grid;
+  gap: 1.75rem clamp(2rem, 5vw, 4rem);
+}
+
+@media (min-width: 60rem) {
+  .machine {
+    grid-template-columns: 15rem minmax(0, 1fr) 17rem;
+    align-items: start;
+  }
+}
+
+.machine h2 {
+  margin-bottom: 0.25rem;
+}
+
+.machine-load .figure {
+  color: var(--mark);
+}
+
+.machine-load h2 + p {
+  margin-bottom: 1.25rem;
+  color: var(--quiet);
+}
+
+.meter {
+  height: 0.75rem;
+  margin-top: 0.75rem;
+  border-radius: 2px;
+  background: var(--band);
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--mark);
+  transition: width 0.6s;
+}
+
+.facts {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.facts div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.spark figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1.5rem;
+  margin-bottom: 0.625rem;
+  font-size: 0.9375rem;
+}
+
+.legend {
+  display: flex;
+  gap: 1.25rem;
+}
+
+.legend span::before {
+  content: "";
+  display: inline-block;
+  width: 1.125rem;
+  height: 3px;
+  margin-right: 0.5rem;
+  background: var(--neutral-line);
+  vertical-align: middle;
+}
+
+.legend [data-series="gpu"]::before {
+  background: var(--mark);
+}
+
+.spark-plot {
+  position: relative;
+  height: 5.5rem;
+  margin-right: 2.75rem;
+  touch-action: pan-y;
+}
+
+.spark-scale {
+  position: absolute;
+  inset: -0.625rem auto -0.625rem calc(100% + 0.5rem);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+/* Charts: geometry is stretched, strokes are not. */
+
+.spark-plot svg,
+.plot svg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+svg path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+svg .grid {
+  stroke: var(--band);
+  stroke-width: 1px;
+}
+
+svg .line {
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+svg .gpu {
+  stroke: var(--ink);
+}
+
+/* Yellow is the agent's colour, and this is its machine. */
+.machine svg .gpu {
+  stroke: var(--mark);
+}
+
+svg .cpu {
+  stroke: var(--neutral-line);
+}
+
+svg .area {
+  fill: var(--ink);
+  opacity: 0.08;
+}
+
+svg .crosshair {
+  stroke: var(--quiet);
+  stroke-width: 1px;
+}
+
+.tooltip {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  display: grid;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--shadow);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Competitions */
+
+#competitions-title {
+  margin-bottom: 1.25rem;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 2rem;
+  overflow-x: auto;
+  border-bottom: 2px solid var(--line);
+}
+
+.tabs button {
+  display: grid;
+  flex: none;
+  align-content: start;
+  max-width: 20rem;
+  padding: 0.625rem 1.125rem;
+  border: 0;
+  border-radius: 4px 4px 0 0;
+  background: none;
+  font-weight: 650;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.tabs button .quiet {
+  font-size: 0.9375rem;
+  font-weight: 400;
+}
+
+.tabs button:hover {
+  background: var(--tint);
+}
+
+.tabs button[aria-selected="true"] {
+  background: var(--band);
+  box-shadow: inset 0 -4px var(--ink);
+}
+
+.tabs button[aria-selected="true"] .quiet {
+  color: var(--text);
+}
+
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+
+#competition {
+  display: grid;
+  gap: clamp(2.25rem, 5vw, 3.25rem);
+}
+
+.competition-intro {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 68ch;
+}
+
+.competition-intro h3 {
+  font-size: 1.625rem;
+}
+
+.standing,
+.two-up {
+  display: grid;
+  gap: 2.5rem clamp(2rem, 6vw, 5rem);
+}
+
+@media (min-width: 52rem) {
+  .standing {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .two-up {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.standing > *,
+.block {
+  display: grid;
+  align-content: start;
+  gap: 0.875rem;
+}
+
+.figure-text {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+/* Where the agent stands in the field, as a straight stretch of the track. */
+.field {
+  position: relative;
+  height: 1.25rem;
+  margin-top: 0.75rem;
+  background: linear-gradient(var(--lane-5) 0 46%, var(--paper) 0 54%, var(--lane-6) 0);
+}
+
+.field span {
+  position: absolute;
+  top: 50%;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 4px solid var(--navy);
+  border-radius: 50%;
+  background: var(--mark);
+  translate: -50% -50%;
+}
+
+.field-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.9375rem;
+}
+
+.dotplot li,
+.dot-axis {
+  display: grid;
+  grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+}
+
+.dotplot li {
+  min-height: 3.5rem;
+}
+
+.dot-label {
+  display: grid;
+  justify-items: start;
+  line-height: 1.35;
+}
+
+.dot-label .quiet {
+  font-size: 0.9375rem;
+}
+
+.dot-track {
+  position: relative;
+  height: 1px;
+  background: var(--line);
+}
+
+.dot-track span {
+  position: absolute;
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid var(--neutral-line);
+  border-radius: 50%;
+  background: var(--paper);
+  translate: -50% -50%;
+}
+
+[data-strong] .dot-track span {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.dot-value {
+  min-width: 4.5rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+[data-strong] .dot-value {
+  font-weight: 700;
+}
+
+.dot-axis {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.dot-axis > :last-child {
+  min-width: 4.5rem;
+}
+
+.dot-axis .better {
+  text-align: right;
+}
+
+.chart-body {
+  display: grid;
+  grid-template: 17rem auto / auto minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+}
+
+.y-axis {
+  position: relative;
+  color: var(--quiet);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.y-axis .sizer {
+  visibility: hidden;
+}
+
+.y-axis span:not(.sizer) {
+  position: absolute;
+  right: 0;
+  translate: 0 -50%;
+}
+
+.plot {
+  position: relative;
+  touch-action: pan-y;
+}
+
+.marker {
+  position: absolute;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--paper);
+  border-radius: 50%;
+  background: var(--ink);
+  pointer-events: none;
+  translate: -50% -50%;
+}
+
+.marker[data-latest] {
+  width: 1.125rem;
+  height: 1.125rem;
+  border-color: var(--fill);
+  background: var(--mark);
+}
+
+.marker[data-active] {
+  outline: 2px solid var(--ink);
+}
+
+.x-axis {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.chart-note {
+  max-width: 68ch;
+  margin-top: 1rem;
+  color: var(--quiet);
+}
+
+.as-table summary {
+  width: fit-content;
+  padding-block: 0.625rem;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.as-table table {
+  max-width: 40rem;
+}
+
+/* Tables */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 2px solid var(--ink);
+  color: var(--quiet);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: bottom;
+}
+
+th.number {
+  text-align: right;
+}
+
+td {
+  padding: 0.625rem 0.75rem;
+  vertical-align: top;
+}
+
+tbody tr:nth-child(odd) {
+  background: var(--tint);
+}
+
+/* Activity and explainer */
+
+.split h2 + .empty {
+  margin-top: 1rem;
+}
+
+.split {
+  display: grid;
+  gap: clamp(3.5rem, 8vw, 5rem) clamp(2.5rem, 7vw, 6rem);
+}
+
+@media (min-width: 60rem) {
+  .split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.feed {
+  margin-top: 1.5rem;
+}
+
+.feed li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 0.875rem minmax(0, 1fr);
+  gap: 1rem;
+  padding-bottom: 1.125rem;
+}
+
+.feed li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 0.875rem;
+  bottom: -0.375rem;
+  left: calc(0.4375rem - 0.5px);
+  width: 1px;
+  background: var(--line);
+}
+
+.feed-mark {
+  position: relative;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-top: 0.375rem;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--paper);
+}
+
+[data-type="finished"] .feed-mark,
+[data-type="submitted"] .feed-mark,
+[data-type="scored"] .feed-mark,
+[data-type="joined"] .feed-mark {
+  background: var(--ink);
+}
+
+[data-type="new_best"] .feed-mark {
+  border-color: var(--fill);
+  background: var(--mark);
+}
+
+[data-type="failed"] .feed-mark {
+  border-color: var(--bad);
+}
+
+.how {
+  display: grid;
+  gap: 1.375rem;
+  margin-block: 1.5rem;
+  counter-reset: step;
+}
+
+.how li {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  column-gap: 1rem;
+  counter-increment: step;
+}
+
+.how li::before {
+  content: counter(step);
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  height: 2.75rem;
+  background: var(--lane-6);
+  color: #ffffff;
+  font-size: 1.75rem;
+  font-stretch: 66%;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.how h3 {
+  font-size: 1.125rem;
+  letter-spacing: 0;
+}
+
+/* Experiments */
+
+#experiments .lead {
+  margin-top: 0.75rem;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem 1.5rem;
+  margin-block: 1.5rem 1.25rem;
+}
+
+.filters label {
+  display: grid;
+  /* Lets a long competition title shrink instead of widening the page on phones. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+  max-width: 100%;
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.filters select {
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  border: 1.5px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.segments button {
+  min-height: 2.75rem;
+  padding: 0.375rem 0.875rem;
+  border: 1.5px solid var(--line);
+  border-radius: 4px;
+  background: none;
+}
+
+.segments button:hover {
+  background: var(--tint);
+}
+
+.segments button[aria-pressed="true"] {
+  border-color: var(--fill);
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.experiments td:first-child {
+  display: flex;
+  gap: 0.875rem;
+}
+
+.experiments td .bubble {
+  margin-top: 0.4rem;
+}
+
+.experiments td.wide,
+.submissions td {
+  white-space: nowrap;
+}
+
+.note {
+  max-width: 65ch;
+}
+
+.narrow {
+  display: none;
+}
+
+@media (max-width: 47.99rem) {
+  .wide {
+    display: none;
+  }
+
+  .narrow {
+    display: inline;
+  }
+
+  th,
+  td {
+    padding-inline: 0.5rem;
+  }
+
+  .experiments td:first-child {
+    gap: 0.625rem;
+  }
+}
+
+@media (max-width: 30rem) {
+  .lane {
+    grid-template-columns: 6.25rem minmax(0, 1fr);
+  }
+
+  .lane-parts > span {
+    font-size: 0.75rem;
+  }
+
+  .dotplot li,
+  .dot-axis {
+    grid-template-columns: 6.75rem minmax(0, 1fr) auto;
+    gap: 0.75rem;
+  }
+
+  .chart-body {
+    grid-template-rows: 14rem auto;
+  }
+
+  .x-axis span:not(:first-child, :last-child) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}

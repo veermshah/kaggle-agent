@@ -9,6 +9,7 @@ __pycache__/
 kaggle.json
 access_token
 config/local.yaml
+config/site_token.txt
 
 # Competition data, models, predictions, databases
 workspaces/*

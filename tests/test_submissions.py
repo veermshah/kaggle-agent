@@ -60,22 +60,20 @@ def test_near_duplicate_submissions_refused(make_comp, tracker):
 
 
 def test_autonomous_submission_needs_explicit_authorization(make_comp, tracker):
-    ws = make_comp("binary")
-    exp = tracker.get_experiment(_trained(ws, tracker))
-    mgr = SubmissionManager(ws, tracker)
     from evaluation.metrics import get_metric
-    assert mgr.maybe_autosubmit(exp, get_metric("roc_auc")) is None
+    ws, auc = make_comp("binary"), get_metric("roc_auc")
+    _trained(ws, tracker)
+    assert SubmissionManager(ws, tracker).autosubmit(auc) is None
     cfg = ws.load_config()
     cfg["autosubmit"] = {"enabled": True, "max_daily": 1}
     ws.save_config(cfg)
-    assert SubmissionManager(ws, tracker).maybe_autosubmit(exp, get_metric("roc_auc")) is None  # rules unconfirmed
+    assert SubmissionManager(ws, tracker).autosubmit(auc) is None  # rules unconfirmed
     cfg["rules"]["automated_submissions"] = "allowed"
     ws.save_config(cfg)
-    out = SubmissionManager(ws, tracker).maybe_autosubmit(exp, get_metric("roc_auc"))
+    out = SubmissionManager(ws, tracker).autosubmit(auc)
     assert out["status"] == "scored"
     assert tracker.list_submissions(ws.slug)[0]["autonomous"] == 1
-    # budget of 1 is now used
-    assert SubmissionManager(ws, tracker).maybe_autosubmit(exp, get_metric("roc_auc")) is None
+    assert SubmissionManager(ws, tracker).autosubmit(auc) is None  # already submitted
 
 
 def test_code_competition_blocks_api_submission(make_comp, tracker):

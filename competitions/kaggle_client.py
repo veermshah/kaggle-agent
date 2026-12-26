@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import sys
 import zipfile
@@ -24,6 +25,55 @@ class KaggleAuthError(KaggleError):
     pass
 
 
+class NotSubmittedError(KaggleError):
+    """The submission certainly did not reach Kaggle. Any other error while submitting leaves that unknown."""
+
+
+HTTP_TIMEOUT = (15, 180)    # connect, longest silence in seconds
+UPLOAD_FAILED = "Could not submit to competition"   # what the SDK returns, without raising, when the upload fails
+
+
+def _limit_http_waits() -> None:
+    """The Kaggle SDK sends its requests without a timeout, so one dead connection would hang the daemon, the
+    GPU lock included. Give every request in this process that sets no timeout a default one."""
+    from requests.adapters import HTTPAdapter
+    if getattr(HTTPAdapter.send, "_has_default_timeout", False):
+        return
+    send = HTTPAdapter.send
+
+    def send_with_timeout(self, request, stream=False, timeout=None, **kwargs):
+        return send(self, request, stream=stream, timeout=HTTP_TIMEOUT if timeout is None else timeout, **kwargs)
+
+    send_with_timeout._has_default_timeout = True
+    HTTPAdapter.send = send_with_timeout
+
+
+def _http_status(exc: BaseException | None) -> int | None:
+    """The HTTP status Kaggle answered with, or None when there was no answer."""
+    while exc is not None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(code, int):
+            return code
+        exc = exc.__cause__
+    return None
+
+
+def _reason(exc: BaseException) -> str:
+    """Kaggle's own words for turning a request down, on one line; its replies are JSON with a `message`."""
+    try:
+        body = exc.response.json()
+        text = body.get("message") or (body.get("error") or {}).get("message") or ""
+    except (AttributeError, ValueError, TypeError):
+        return ""
+    return " ".join(str(text).split())[:300]
+
+
+def _refused(exc: BaseException) -> bool:
+    """True when Kaggle answered with a 4xx, i.e. it saw the request and turned it down."""
+    code = _http_status(exc)
+    return code is not None and 400 <= code < 500 and code != 408
+
+
 class KaggleClient(Protocol):
     simulated: bool
 
@@ -32,6 +82,14 @@ class KaggleClient(Protocol):
     def download(self, slug: str, dest: Path) -> list[Path]: ...
     def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]: ...
     def submissions(self, slug: str) -> list[dict[str, Any]]: ...
+    def leaderboard_position(self, slug: str) -> dict[str, Any]: ...
+    # Code competitions (kernel = "owner/name")
+    def username(self) -> str: ...
+    def push_notebook(self, folder: Path) -> dict[str, Any]: ...
+    def notebook_info(self, kernel: str) -> dict[str, Any] | None: ...
+    def notebook_status(self, kernel: str) -> dict[str, Any]: ...
+    def notebook_output(self, kernel: str, dest: Path, file_name: str) -> Path | None: ...
+    def submit_notebook(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> dict[str, Any]: ...
 
 
 def safe_extract(archive: Path, dest: Path) -> list[Path]:
@@ -90,6 +148,7 @@ class KaggleApiClient:
                         "Kaggle credentials not found. Run `kaggle auth login`, set KAGGLE_API_TOKEN, "
                         "or place an API token in ~/.kaggle/access_token (see README)."
                     ) from exc
+            _limit_http_waits()
             self._api = api
         return self._api
 
@@ -103,24 +162,34 @@ class KaggleApiClient:
             text = str(exc)
             if "403" in text or "Forbidden" in text:
                 raise KaggleError(
-                    "Kaggle returned 403. You must join the competition and accept its rules on kaggle.com "
-                    "before the API allows downloads or submissions."
+                    f"Kaggle returned 403 ({_reason(exc) or 'no reason given'}). Usual causes: the competition is not "
+                    "joined and its rules not accepted on kaggle.com, the account is not verified there, or the API "
+                    "token lacks the permission."
                 ) from exc
             if "401" in text:
                 raise KaggleAuthError("Kaggle rejected the credentials (401). Regenerate your API token.") from exc
             raise KaggleError(f"Kaggle API call failed: {text}") from exc
 
-    def competition_metadata(self, slug: str) -> dict[str, Any]:
+    def _find(self, slug: str):
         resp = self._call(self.api.competitions_list, search=slug, page_size=50)
-        comps = getattr(resp, "competitions", None) or []
-        match = None
-        for comp in comps:
+        for comp in getattr(resp, "competitions", None) or []:
             ref = str(getattr(comp, "ref", "") or "")
             if ref.rstrip("/").split("/")[-1] == slug:
-                match = comp
-                break
-        if match is None:
-            raise KaggleError(f"Competition '{slug}' not found via the Kaggle API search.")
+                return comp
+        raise KaggleError(f"Competition '{slug}' not found via the Kaggle API search.")
+
+    def leaderboard_position(self, slug: str) -> dict[str, Any]:
+        """Our rank, the number of teams and the leader's score (read-only; None where Kaggle gives nothing)."""
+        comp = self._find(slug)
+        try:
+            top = self._call(self.api.competition_leaderboard_view, slug) or []
+        except KaggleError:   # e.g. a hidden leaderboard; rank and team count are still worth having
+            top = []
+        return {"rank": getattr(comp, "user_rank", None) or None, "teams": getattr(comp, "team_count", None) or None,
+                "leader_score": _to_float(getattr(top[0], "score", None)) if top else None}
+
+    def competition_metadata(self, slug: str) -> dict[str, Any]:
+        match = self._find(slug)
         return {
             "slug": slug,
             "title": getattr(match, "title", slug),
@@ -152,9 +221,88 @@ class KaggleApiClient:
             archive.unlink()
         return extracted or [p for p in dest.iterdir() if p.is_file()]
 
+    def _send(self, fn, *args, **kwargs):
+        """A call that changes something at Kaggle: tell a refusal from an unknown outcome."""
+        try:
+            return self._call(fn, *args, **kwargs)
+        except KaggleError as exc:
+            if isinstance(exc, KaggleAuthError) or _refused(exc):
+                raise NotSubmittedError(str(exc)) from exc
+            raise
+
+    @staticmethod
+    def _receipt(resp: Any) -> dict[str, Any]:
+        ref, text = str(getattr(resp, "ref", "") or ""), getattr(resp, "message", None)
+        if text == UPLOAD_FAILED:
+            raise NotSubmittedError("the file upload failed")
+        if not ref:
+            raise KaggleError(f"Kaggle returned no submission reference: {text or 'empty reply'}")
+        return {"ref": ref, "message": text}
+
     def submit(self, slug: str, file_path: Path, message: str) -> dict[str, Any]:
-        resp = self._call(self.api.competition_submit, str(file_path), message, slug, quiet=True)
-        return {"ref": str(getattr(resp, "ref", "") or ""), "message": getattr(resp, "message", None)}
+        return self._receipt(self._send(self.api.competition_submit, str(file_path), message, slug, quiet=True))
+
+    # Code competitions
+    def submit_notebook(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> dict[str, Any]:
+        if not isinstance(version, int) or version < 1:     # without one the SDK submits whatever is latest
+            raise NotSubmittedError("a notebook submission needs an exact version number")
+        return self._receipt(self._send(self.api.competition_submit_code, file_name, message, slug, kernel, version,
+                                        quiet=True))
+
+    def username(self) -> str:
+        name = self.api.get_config_value("username")
+        if not name:
+            raise KaggleError("Kaggle did not say which user these credentials belong to")
+        return str(name)
+
+    def push_notebook(self, folder: Path) -> dict[str, Any]:
+        """Upload a notebook folder and start its run. Never a public one, or one with internet access."""
+        meta = json.loads((Path(folder) / "kernel-metadata.json").read_text(encoding="utf-8"))
+        if meta.get("is_private") is not True or meta.get("enable_internet") is not False:
+            raise NotSubmittedError("refusing to push a notebook that is not private and offline")
+        resp = self._send(self.api.kernels_push, str(folder))
+        if getattr(resp, "error", None):
+            raise NotSubmittedError(str(resp.error))
+        version = getattr(resp, "version_number", None)
+        if not version:
+            raise KaggleError("Kaggle returned no notebook version")
+        invalid = [s for kind in ("dataset", "competition", "kernel", "model")
+                   for s in getattr(resp, f"invalid_{kind}_sources", None) or []]
+        return {"version": int(version), "url": getattr(resp, "url", None), "invalid_sources": invalid}
+
+    def notebook_info(self, kernel: str) -> dict[str, Any] | None:
+        """Privacy and latest version of one of our notebooks, or None when there is no such notebook."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+        request = ApiGetKernelRequest()
+        request.user_name, request.kernel_slug = kernel.split("/")
+
+        def get():
+            with self.api.build_kaggle_client() as kaggle:
+                return kaggle.kernels.kernels_api_client.get_kernel(request)
+        try:
+            meta = self._call(get).metadata
+        except KaggleError as exc:
+            if _http_status(exc) in (403, 404):     # Kaggle answers 403 for a name that does not exist
+                return None
+            raise
+        return {"private": getattr(meta, "is_private", None), "version": getattr(meta, "current_version_number", None)}
+
+    def notebook_status(self, kernel: str) -> dict[str, Any]:
+        resp = self._call(self.api.kernels_status, kernel)
+        return {"status": str(getattr(resp.status, "name", resp.status)).lower(),
+                "message": getattr(resp, "failure_message", None)}
+
+    def notebook_output(self, kernel: str, dest: Path, file_name: str) -> Path | None:
+        """Download one output file of the latest run into the empty folder `dest`; None if it was not written."""
+        path = Path(dest) / file_name
+        try:
+            self._call(self.api.kernels_output, kernel, str(dest), file_pattern=f"^{re.escape(file_name)}$",
+                       force=True, quiet=True)
+        except KaggleError as exc:
+            # The SDK writes the run's log last, in the system's encoding; the file itself is already complete.
+            if not (isinstance(exc.__cause__, UnicodeError) and path.exists()):
+                raise
+        return path if path.exists() else None
 
     def submissions(self, slug: str) -> list[dict[str, Any]]:
         subs = self._call(self.api.competition_submissions, slug, page_size=100) or []
@@ -242,6 +390,9 @@ class LocalDirectoryClient:
 
     def submissions(self, slug: str) -> list[dict[str, Any]]:
         return list(reversed(self._read_log()))
+
+    def leaderboard_position(self, slug: str) -> dict[str, Any]:
+        return {"rank": None, "teams": None, "leader_score": None}   # nobody else competes in a local folder
 
     def _score(self, file_path: Path) -> float | None:
         meta = self._meta()

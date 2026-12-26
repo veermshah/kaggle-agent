@@ -107,6 +107,15 @@ def get_metric(name: str) -> Metric:
         raise MetricError(f"Unknown metric {name!r}. Known: {', '.join(sorted(METRICS))}") from None
 
 
+def metric_for(config: dict) -> Metric:
+    """The competition's metric. One scored outside the training loop may have a score of its own, of which only
+    the direction is known."""
+    name = config.get("metric")
+    if config.get("external") and name not in METRICS:
+        return Metric(name or "score", config["direction"], "value", (), None)
+    return get_metric(name)
+
+
 def metric_from_kaggle_name(name: str | None, task_type: str) -> str | None:
     if not name:
         return None

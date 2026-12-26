@@ -52,14 +52,18 @@ def check_spec(spec: dict[str, Any], config: dict[str, Any]) -> None:
         raise ComplianceError("; ".join(problems))
 
 
-def submission_violations(config: dict[str, Any], autonomous: bool) -> list[str]:
+def submission_violations(config: dict[str, Any], autonomous: bool, notebook: bool = False) -> list[str]:
+    """Why this submission may not go out. `notebook`: it is a Kaggle notebook version instead of a file, which is
+    the only thing a code competition accepts and nothing any other competition does."""
     rules = config.get("rules", {})
     problems = []
     if rules.get("submissions_disabled"):
         problems.append("Submissions are disabled for this competition")
-    if rules.get("code_competition"):
+    if notebook and rules.get("code_competition") is not True:
+        problems.append("This is not a code competition, so it takes a file and not a notebook")
+    if rules.get("code_competition") and not notebook:
         problems.append("This is a code competition: predictions must be produced by a Kaggle Notebook, "
-                        "so file submission through the API is not possible")
+                        "so file submission through the API is not possible (see `notebook build`)")
     if rules.get("joined_competition") is False:
         problems.append("You have not joined this competition / accepted its rules on kaggle.com")
     deadline = config.get("deadline")

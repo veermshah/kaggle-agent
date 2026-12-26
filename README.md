@@ -40,7 +40,9 @@ python -m pytest tests    # ~3 minutes, no credentials needed
 
 `--system-site-packages` lets the venv reuse an already-installed CUDA build of PyTorch. If you have none,
 install one that matches your driver (e.g. `pip install torch --index-url https://download.pytorch.org/whl/cu128`
-for RTX 50-series). PyTorch is only needed for the vision adapter.
+for RTX 50-series). PyTorch is needed for
+the neural tabular families (`realmlp`, `tabm`, `gentf`, `gpt2row`) and the vision adapter; everything else runs
+without it. `gpt2row` also needs `pip install tokenizers safetensors`.
 
 ### macOS and Linux
 
@@ -168,8 +170,10 @@ one is used.
 2. asks the research agent for proposals when the queue is low; every proposal has a stated hypothesis,
 3. dispatches each experiment to its own subprocess (one GPU-heavy job at a time, CPU jobs alongside),
 4. kills experiments that exceed `max_experiment_seconds`, retries crashed ones up to `max_attempts`, re-queues GPU OOMs on CPU,
-5. stops on its budget (`--max-hours`, `--max-experiments`), when nothing improves for `stop_after_no_improvement`
-   experiments, when the agent has nothing new, on `python main.py stop`, or when free disk falls below `min_free_disk_gb`.
+5. checks periodically whether a better model is waiting to be submitted (only if you enabled autosubmit) and
+   polls for pending scores,
+6. stops on its budget (`--max-hours`, `--max-experiments`), when nothing improves for `stop_after_no_improvement`
+   experiments of this run, when the agent has nothing new, on `python main.py stop`, or when free disk falls below `min_free_disk_gb`.
 
 The LLM does not need to stay connected: all state is in SQLite, so you can kill the daemon or reboot and
 run `python main.py resume`.
@@ -178,18 +182,23 @@ run `python main.py resume`.
 
 | arm | what it does |
 |---|---|
-| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size) |
-| `tune:<family>` | Optuna TPE + median pruning on the two strongest families (study persisted, resumable, warm-started) |
+| `baseline:<family>` | default LightGBM, XGBoost, CatBoost, linear, ExtraTrees, RF (chosen by data size), GLMBoost (binary / regression, 5,000+ rows), plus RealMLP and TabM when PyTorch sees a CUDA GPU; on binary tasks with 20,000+ rows then GenTF, a generative transformer (~45 min for 700k rows x 27 features) |
+| `tune:<family>` | Optuna TPE + median pruning on the two strongest families and the best neural one, which gets fewer, longer trials (study persisted, resumable, warm-started) |
 | `features:<family>:<recipe>` | adds one feature recipe to the best model (count/target encoding, missing flags, datetime parts, row stats, interactions, log transforms, text lengths) |
+| `robust:linear` | regression, up to 50,000 rows: a lasso that takes logs of long-tailed columns and refits without extreme training rows (`l1`, `log_skewed`, `trim`) |
 | `target:` | log1p target for skewed non-negative regression targets |
 | `revisit:<family>` | carries a winning feature set to the other families |
-| `ensemble`, `calibrate` | hill-climbing blend of diverse top models; Platt calibration for log loss |
+| `te:<family>` | target encodings of exact high-cardinality values, their crosses with key columns, in-fold selected pairs, several smoothing levels |
+| `ensemble`, `stack`, `calibrate` | hill-climbing blends in logit space (signed) and rank space, regularized stacking; Platt calibration for log loss |
 | `seed:` | seed-bagged copies of the best model for ensemble diversity |
 | `retry:` | re-runs GPU failures on CPU |
+| `refine:` | fills rounds when the arms above run dry: longer re-tuning, nearby parameters, feature subsets, bigger seed bags |
 
 Candidates are scored by arm prior + observed improvement rate + UCB exploration bonus − expected compute.
 An arm that fails to improve `arm_patience` times in a row is parked, and it's unparked when the global
-best moves (new evidence). Identical specs are never run twice (fingerprints). Failures are remembered and
+best moves (new evidence). Ensembles are cheap and never parked; each variant re-runs after `ensemble_every` new
+models. A run counts as improved when its gain exceeds the noise of the per-fold differences to the previous best
+(`min_improvement: auto`), or a fixed amount if you set a number under `loop:`. Identical specs are never run twice (fingerprints). Failures are remembered and
 not retried unless you `exp requeue` them. Exploratory arms are capped at `exploration_budget`.
 
 ## Agent control interface (Claude Code, Devin, MCP)
@@ -205,6 +214,8 @@ Everything an agent needs is a CLI command with JSON output:
 | propose | `exp propose --spec '{"model":"xgb","params":{"max_depth":4},"features":["count_encoding"]}' --hypothesis "..."` |
 | run | `exp run --id N`, `loop`, `resume`, `stop` |
 | select / submit | `promote --id N`, `submit prepare --exp-id N` (approval stays with a human) |
+| solver results | `solver register --name NAME --file FILE` |
+| code competitions | `notebook build`, `push`, `wait`, `list` (refused for headless research agents) |
 
 Specs are declarative and validated: known model families, feature recipes and scalar parameters only.
 For new feature ideas, an agent can write `workspaces/<slug>/custom_features/<name>.py` defining
@@ -292,20 +303,95 @@ and strip secret-looking environment variables (and skip `.env`):
 For fully unrestricted Python, run the whole system inside a container or WSL distro that has no
 credentials mounted.
 
+## Live status for the public site
+
+`python main.py publish` keeps a public website up to date with what the agent is doing: scores, models tried,
+submissions, leaderboard rank, GPU/CPU load. It works alongside the daemon, only reads the database, and covers every
+real competition at once (simulated ones are left out).
+
+```powershell
+python main.py publish --dry-run     # print exactly what would be sent; no network, nothing written
+python main.py publish --once        # send one snapshot
+python main.py publish               # keep sending: on every change, at least every 30 s; Ctrl+C stops
+```
+
+Set the site address in the git-ignored `config/local.yaml` (`publish: {url: https://...}`) and save the site's token
+to `config/site_token.txt` (also git-ignored), or use `KAGGLE_AGENT_PUBLISH_URL` and `KAGGLE_AGENT_PUBLISH_TOKEN`.
+
+The snapshot is an allow-list ([docs/live-snapshot.md](docs/live-snapshot.md)): no data, column names, feature code,
+hyperparameters, errors, paths or holdout scores. A hypothesis is shown only after the competition's deadline, and only
+when nothing in it looks like a path, token, name, column, code identifier or model setting.
+
 ## Submissions
 
 - Files are built from test predictions in the exact sample-submission layout: column names and order,
   id order, row count, labels mapped back to original values (e.g. `True`/`False`), class probabilities
   normalized. They are validated before queueing.
-- Submissions that are nearly identical to an earlier one (correlation ≥ 0.9995, or label agreement) are refused unless you pass `--force`.
+- Submissions that repeat an earlier one are refused unless you pass `--force`: correlation ≥ 0.99999 or the same
+  ranking for probabilities, ≥ 0.9995 for values and label agreement. Strong models and their blends correlate far
+  above 0.9995 while their AUC still differs, so probabilities need the tighter limit.
 - Daily usage is counted per UTC day from both the local records and Kaggle's own list, so manual website
   submissions also count. Limit = min(Kaggle limit, optional `submission_budget`).
 - **Approval**: `submit approve` needs an interactive terminal (or the dashboard button), so automated agents cannot approve. In a Claude Code cloud session you approve in the chat instead (see "Cloud sessions").
 - **Autonomous mode** is per competition and opt-in:
   `rules set --automated-submissions allowed` then `autosubmit enable --max-daily 2 --i-authorize`.
-  The daemon then submits only when a new best CV beats the best submitted CV, within that budget.
-- Code competitions, disabled submissions, or not having joined the competition block API submission.
+  The daemon then checks every `check_minutes` for the best model not submitted yet and sends it if its CV beats
+  the best submitted CV by `min_improvement` (0.00001), within that budget. It keeps `min_gap_minutes` (120) between
+  submissions and one slot free until 18:00 UTC, and relaxes both as midnight or the deadline approaches. Models that
+  find the budget spent go out the next day. Models you rejected or have pending are never sent. Override any
+  `autosubmit:` default from `config/defaults.yaml` in the competition's `competition.yaml`.
+- Disabled submissions or not having joined the competition block API submission. A code competition accepts only
+  notebooks, any other competition only files (next two sections).
   Simulated submissions (local data source) are labelled as simulated and never touch Kaggle.
+
+### Code competitions (notebook-only)
+
+For these, Kaggle reruns your notebook on the hidden test set. The agent handles them with private, offline notebooks:
+
+```sh
+python main.py start -c SLUG --kind notebook --metric roc_auc   # or a normal `start` if the models train here
+python main.py notebook build --name my-model --script infer.py --gpu --dataset ME/my-weights --cv-score 0.81
+python main.py notebook push --name my-model                    # human-only, or --autonomous (see below)
+python main.py notebook wait --name my-model --minutes 60       # checks the run's output, prints the experiment id
+python main.py submit prepare --exp-id N                        # then the usual approval or autosubmit
+```
+
+- `build` only writes `workspaces/<slug>/notebooks/<name>/kernel/` (the script and `kernel-metadata.json`: private,
+  internet off). There is no option to change either. `--machine NvidiaTeslaT4` asks for two T4s, `--image` pins one of Kaggle's own images. Datasets and models must already be on Kaggle; nothing is uploaded for you.
+- `push` uploads your code, so it needs what a submission needs: your confirmation in a terminal, or `--autonomous`
+  with `autosubmit` enabled and `automated_submissions` allowed. It refuses a folder edited after `build` and a name you
+  already use on Kaggle.
+- Other people's datasets and notebooks need `external_data` and `pretrained_models` allowed (which of the two they
+  hold cannot be seen), their models `pretrained_models`. Declare what your own datasets contain with `--requires`.
+- `wait` accepts a run only if Kaggle confirms that the notebook is private and still at the pushed version, and its
+  output has the sample submission's columns, ids and types. The submission names that exact version. If
+  the upload's outcome is unknown the notebook is `uncertain` and has to be pushed again.
+- Local CV comes from `--exp-id` (a model trained here) or `--cv-score` (your own measurement, taken as you give it).
+  Without one, autosubmit leaves the notebook to you. Duplicates are judged by code and settings, because the
+  output covers only the few visible test rows.
+
+### Exactly scored competitions (solvers)
+
+In optimization competitions a program in `solvers/<name>/` searches for a solution, and its score can be computed
+locally without error. The agent does not run the solver; it takes the file it wrote:
+
+```sh
+python main.py start -c SLUG --kind exact --direction minimize --verifier solvers.NAME.verify:verify
+python main.py solver register --name NAME --file path/to/submission.csv
+python main.py submit prepare --exp-id N                        # or let autosubmit take it
+python main.py loop --no-propose --keep-alive                   # runs the authorized autosubmit checks
+```
+
+The interface a solver plugs into is one function, `verify(path: str) -> float`: return the exact competition score of
+the file, or raise if anything is invalid. A command works too: `--verifier "python solvers/NAME/verify.py {file}"`
+must exit with 0 and print `{"score": 123.4}` as its last line. It runs from the repository root in its own process, without
+credentials, for at most 900 s (`external.timeout` in `competition.yaml`); `KAGGLE_AGENT_DATA_DIR`, or `{data}` in a
+command, is the folder with the competition's files.
+
+The verified copy becomes an experiment with its score, visible in `status` and `exp leaderboard`. It is verified again
+before it is queued. Autosubmit sends it only if it beats every score submitted so far, by hand included; any
+real improvement counts unless you set `--min-improvement`. If Kaggle's score of the latest submission differs from
+the verifier's, autosubmit stops until you have looked at it.
 
 ## Competition rules and safety
 
@@ -319,11 +405,22 @@ human confirmation for `validation reset`, `cleanup` and code approval; detailed
 ## Resources (tuned for an RTX 5070 Ti, 16 GB)
 
 `python main.py gpu` probes real GPU support once and caches it. On this machine, XGBoost (CUDA) and CatBoost
-(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. GPU is used automatically for GPU-capable families
+(GPU) train on the GPU. The LightGBM pip wheel is CPU-only. RealMLP, TabM, GenTF and gpt2row always use the
+GPU when PyTorch has CUDA; without it they only run on up to 20,000 rows (gpt2row: 1,000) and are not proposed automatically. GPU is used automatically for GPU-capable families
 when train has ≥ `gpu_min_rows` rows (smaller data is faster on CPU). Workers record peak RSS and GPU memory,
 heartbeat to the DB, and release VRAM by exiting. The vision adapter uses bf16 autocast and channels-last.
 `cleanup --yes` deletes model binaries outside the top N (predictions are kept). Disk headroom is checked
 before each dispatch.
+
+### Borrowing a second machine
+
+`scripts/spark_guard.py` runs a long job on a Linux machine that is also used for other things (a DGX Spark, say) and
+gives way to them. The job has the lowest CPU priority, pauses while another program computes on the GPU, and is asked
+to end if memory runs short, so it must be able to continue from a checkpoint. Copy the file over and start it with:
+
+```sh
+nohup setsid python3 spark_guard.py --log run.log -- python train.py > /dev/null 2>&1 &    # add --cpu-only for solvers
+```
 
 ## Defaults (config/defaults.yaml; override in config/local.yaml or competition.yaml `loop:`)
 
@@ -332,13 +429,13 @@ before each dispatch.
 | folds / seed | 5 / 42 | standard bias–variance trade-off |
 | holdout | 10% if ≥2000 rows | detects selection overfitting without starving small datasets |
 | GPU / CPU slots | 1 / 1 | one GPU-heavy job at a time; boosting libraries already use all cores |
-| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5 |
+| max experiment duration | 2 h | tune experiments get their Optuna timeout × 1.5; `gentf` gets 4 h and `gpt2row` 8 h per seed (`resources.max_seconds_by_model`) |
 | loop budget | 24 h / 200 experiments | |
-| improvement threshold | 0.0002 × max(1, \|best\|) | scale-aware "real" gain |
+| improvement threshold | auto: 1 standard error of the paired fold differences, at least 0.001% of the score | follows the data's noise |
 | arm patience | 3 | |
-| stop after no improvement | 25 experiments | |
+| stop after no improvement | 60 experiments of this run | |
 | Optuna | 40 trials / 30 min per tune | |
-| submissions | approval required; duplicate corr 0.9995 | |
+| submissions | approval required; duplicate corr 0.9995 (probabilities 0.99999) | |
 
 ## Project layout
 
@@ -348,11 +445,13 @@ config/                defaults.yaml (+ optional local.yaml)
 core/                  settings, workspace, compliance gates, resources/GPU, process control, versioning
 competitions/          Kaggle client (real + local/simulated), onboarding, profiler, tabular loader, mock data, adapters
 evaluation/            metrics registry, validation schemes
-models/                tabular families (LightGBM/XGBoost/CatBoost/sklearn), vision (PyTorch)
-experiments/           specs, features, trainer, tuning, ensembling, service, scheduler daemon, custom code gate
+models/                tabular families (LightGBM/XGBoost/CatBoost/GLMBoost/sklearn), neural nets (RealMLP/TabM/GenTF/GPT-2), vision (PyTorch)
+experiments/           specs, features, target encoding, trainer, tuning, ensembling, blending math, service, scheduler daemon, custom code gate
 agents/                research context, heuristic strategist, command/Claude agents, HTTP API
-submissions/           builder/validator, manager (approval, budget, dedupe, scoring)
+submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy,
+                       notebooks for code competitions, verified solver results
 tracking/              SQLite store, Markdown report
+publishing/            live snapshot for the public site (docs/live-snapshot.md) and the loop that posts it
 dashboard/             Streamlit app
 tests/                 pytest suite (mock data + mocked Kaggle API; no credentials)
 workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, logs, submissions (git-ignored)
@@ -370,8 +469,41 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   values), `categorical_combos` (pairwise combinations of low-cardinality columns).
 - `"n_seeds": N` trains N seeds per fold and averages them. The heuristic agent refits its best three
   configurations this way once an ensemble exists.
-- `ensemble --method stack` fits a logistic (or ridge) meta-model on members' logits with nested CV, next to
-  the existing hill-climbing blend.
+- `feature_params` for target encodings (binary and regression, out-of-fold; `te_columns` cells above 5,000 rows share one in-fold value):
+
+  | key | default | meaning |
+  |---|---|---|
+  | `te_columns` | none | exact values of any raw column, or combinations: `["Age", "Age+City", "A+B+C"]` |
+  | `te_smoothing` | 20 | one strength, or up to four (one feature each) |
+  | `te_stats` | mean | add `"count"` for value frequencies |
+  | `te_n_pairs`, `te_pair_columns` | 12, all columns | for the `te_pairs` recipe, which picks interacting pairs inside each training fold |
+
+  Wherever a column name goes, a digit key of a numeric column works too: `floor(A)`, `digit(A)` (first decimal),
+  `bin20(A)` (quantile bins), `lead2(A)` and `last1(A)` (first / last digits), e.g. `["floor(A)+floor(B)", "digit(A)"]`.
+
+- The `glmboost` family suits near-additive synthetic data: a logistic (or ridge) regression on nested encodings
+  of every value, integer part, digit and the best coarse pairs, then 4-leaf trees that start from its margin. It makes
+  all encodings itself, so it needs no features. Params: LightGBM's, plus `booster` (`lgbm`, or `xgb` for the GPU),
+  `n_pairs`, `te_smoothing`, `glm_c` / `glm_alpha`, `pairs_to_trees`, `n_inner`, and `early_stopping: false` for a
+  fixed `n_estimators`. When interactions dominate, raise `num_leaves` or stay with a normal GBDT.
+
+- The `gpt2row` family (binary targets) fine-tunes GPT-2 small to read a row as text, label first, and scores
+  log P(row | 1) - log P(row | 0). It uses pretrained weights, so the rules must allow `pretrained_models`; the first run
+  downloads them (550 MB) to `~/.cache/kaggle-agent` (or `KAGGLE_AGENT_MODEL_CACHE`). With `use_original` it first trains
+  on the registered original dataset; that stage is cached there too and shared by all folds and seeds. The seed also
+  sets the order in which columns are read, so seeds are worth averaging or stacking. It takes about 50 minutes per
+  500k-row fold with 27 columns on an RTX 5070 Ti shared with another job, and needs 4 GB of GPU memory. The heuristic agent
+  never starts it by itself. Finished folds survive an interruption, a fold in progress starts over with all its seeds,
+  so queue one experiment per seed instead of a large `n_seeds`.
+- Ensemble spec fields: `members` (used exactly as listed) or `top_k` for an automatic, family-diverse pick;
+  `max_corr` (0.9999, automatic picks only); `method` `hill_climb`, `mean`, `rank_mean` or `stack`; `space` `prob`,
+  `logit` or `rank`; `allow_negative` for small negative hill-climbing weights in logit space. `stack` is a logistic
+  (or ridge) model on members' logits, shrunk towards their average, with the strength chosen inside the nested CV.
+  CLI: `ensemble --method hill_climb --space logit --allow-negative --top-k 40`.
+- Outside predictions: `outside register --name NAME --members FILE.json` stores other people's published OOF and test
+  predictions (binary targets) after checking length, scale, the stated score and near-copies, with source and licence.
+  `ensemble --method stack --outside NAME` adds them to a stack. This is external data, so the rules decision must allow
+  it. The checks cannot see whether a member was trained on the rows it predicts, so read how a set was made first.
 
 ## Limitations and next steps
 
@@ -380,4 +512,5 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   auto-detect image competitions and the heuristic agent does not propose vision experiments yet.
   NLP has only the adapter interface.
 - Kaggle rule text cannot be read through the API, so rule decisions are yours to record.
-- Code competitions (notebook-only submission) are detected and blocked, not automated.
+- Code competitions: datasets and models a notebook needs must be uploaded by you, and a running notebook is only
+  followed while `notebook wait` runs.

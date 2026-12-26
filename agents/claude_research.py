@@ -31,7 +31,7 @@ from tracking.db import Tracker, utcnow
 log = logging.getLogger("kaggle_agent.research")
 
 DENIED_SUBCOMMANDS = ("features approve", "features auto-approve", "submit approve", "rules set", "autosubmit",
-                      "validation reset", "cleanup", "start", "stop", "sandbox-exec", "research")
+                      "validation reset", "cleanup", "start", "stop", "sandbox-exec", "research", "notebook")
 
 BRIEF = """You are the autonomous research lead for the Kaggle competition `{slug}` ({title}).
 Goal: maximise the local cross-validation {metric} ({direction}). A scheduler daemon runs queued experiments on
@@ -59,6 +59,9 @@ Procedure for this session:
    Same import restrictions; you cannot run Python any other way.
 4. Queue experiments that use it, building on the best configuration, e.g.
    --spec '{{"model": "<best model>", "params": {{...best params...}}, "features": ["<recipes>", "custom:<name>"]}}'
+   `"feature_params": {{"te_columns": ["Col", "ColA+ColB"]}}` adds out-of-fold target encodings of exact values
+   and combinations (options: te_smoothing [5, 100], te_stats ["count"]); an ensemble spec takes `members` (all
+   used), `method` hill_climb|stack|mean, `space` prob|logit|rank and `allow_negative`.
    At most 5 experiments per session. Every experiment needs a falsifiable hypothesis.
 5. Append to {notes}: date, what you looked at, ideas queued (with experiment ids), what earlier ideas
    showed, and what to try next. Keep it concise.

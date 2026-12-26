@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from core.settings import database_path
 
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     competition_id TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
-    kind TEXT NOT NULL,                 -- train | tune | ensemble
+    kind TEXT NOT NULL,                 -- train | tune | ensemble | solver | notebook
     status TEXT NOT NULL,               -- queued | running | succeeded | failed | timeout | cancelled | blocked
     hypothesis TEXT NOT NULL,
     arm TEXT,                           -- research arm (strategy bookkeeping)
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     experiment_id INTEGER,
     file_path TEXT NOT NULL,
     file_sha256 TEXT,
-    status TEXT NOT NULL,               -- pending_approval | rejected | submitting | submitted | scored | error
+    status TEXT NOT NULL,               -- pending_approval | rejected | submitting | uncertain | submitted | scored | error
     message TEXT,
     cv_score REAL,
     public_score REAL,
@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS events (
 );
 """
 
+# Experiments that were not trained here: a solver's file with its exact score, or a notebook that ran on Kaggle.
+EXTERNAL_KINDS = ("solver", "notebook")
 TERMINAL = ("succeeded", "failed", "timeout", "cancelled", "blocked")
 JSON_FIELDS = ("spec_json", "params_json", "fold_scores_json", "data_json")
 
@@ -272,6 +274,28 @@ class Tracker:
             args += list(statuses)
         with self.conn() as c:
             return [_row_to_dict(r) for r in c.execute(sql + " ORDER BY id", args).fetchall()]
+
+    def claim_submission(self, sub_id: int, allowed: Callable[[list[dict]], bool], **fields: Any) -> bool:
+        """Move a pending submission to 'submitting' if `allowed` accepts the competition's submissions as they
+        are now. One transaction, so two processes can neither send the same file nor share the last slot."""
+        sets = ", ".join(f"{k}=?" for k in fields)
+        with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                row = c.execute("SELECT * FROM submissions WHERE id=?", (sub_id,)).fetchone()
+                claimed = False
+                if row is not None and row["status"] == "pending_approval":
+                    rows = c.execute("SELECT * FROM submissions WHERE competition_id=? ORDER BY id",
+                                     (row["competition_id"],)).fetchall()
+                    if allowed([dict(r) for r in rows]):
+                        c.execute(f"UPDATE submissions SET status='submitting', {sets} WHERE id=?",
+                                  (*fields.values(), sub_id))
+                        claimed = True
+                c.execute("COMMIT")
+                return claimed
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
 
     def update_submission(self, sub_id: int, **fields: Any) -> None:
         sets = ", ".join(f"{k}=?" for k in fields)

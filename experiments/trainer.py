@@ -19,7 +19,7 @@ from core.workspace import Workspace
 from evaluation.metrics import Metric, fit_threshold, get_metric, score
 from evaluation.validation import HOLDOUT, fold_ids, fold_split, load_folds
 from experiments.custom_code import loader as custom_loader
-from experiments.features import FeatureFrame, build_features, target_encode
+from experiments.features import FeatureFrame, build_features
 from models.tabular import get_family
 
 log = logging.getLogger("kaggle_agent.trainer")
@@ -156,20 +156,28 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
             X_te = ff.test
             X_ho = ff.train.iloc[hold].reset_index(drop=True) if len(hold) else None
             X_or = ff.original.copy() if use_original else None
-            if ff.target_encode:
-                X_tr, X_va, X_te, X_ho = X_tr.copy(), X_va.copy(), X_te.copy(), (X_ho.copy() if X_ho is not None else None)
-                for c in ff.target_encode:
-                    extra = [x for x in (X_ho, X_or) if x is not None]
-                    others = [X_va[c], X_te[c]] + [x[c] for x in extra]
-                    enc_tr, enc_o = target_encode(X_tr[c], y_fit[tr].astype(float), others, seed=spec["seed"])
-                    X_tr[f"{c}_te"], X_va[f"{c}_te"], X_te[f"{c}_te"] = enc_tr, enc_o[0], enc_o[1]
-                    for x, enc in zip(extra, enc_o[2:]):
-                        x[f"{c}_te"] = enc
+            if ff.encoding:
+                # Row numbers over train, test and original rows, in the order the codes were built.
+                n_te, n_or = len(ff.test), len(ff.original) if X_or is not None else 0
+                rows = {"valid": va, "test": np.arange(n, n + n_te)}
+                if X_ho is not None:
+                    rows["holdout"] = hold
+                if X_or is not None:
+                    rows["original"] = np.arange(n + n_te, n + n_te + n_or)
+                enc_tr, enc = ff.encoding.encode(tr, y_fit[tr].astype(float), rows, seed=spec["seed"])
+                X_tr, X_va = pd.concat([X_tr, enc_tr], axis=1), pd.concat([X_va, enc["valid"]], axis=1)
+                X_te = pd.concat([X_te, enc["test"]], axis=1)
+                X_ho = pd.concat([X_ho, enc["holdout"]], axis=1) if X_ho is not None else None
+                X_or = pd.concat([X_or, enc["original"]], axis=1) if X_or is not None else None
             # The original dataset only ever joins the training side of a fold, never validation.
             X_fit, y_tr_fit = X_tr, y_fit[tr]
             if X_or is not None:
                 X_fit = pd.concat([X_tr, X_or], ignore_index=True)
                 y_tr_fit = np.concatenate([y_tr_fit, y_orig])
+            # glmboost builds its own encodings and must not encode these columns a second time.
+            X_fit.attrs["target_encoded"] = list(enc_tr.columns) if ff.encoding else []
+            # gpt2row trains on the original rows first and on the competition's rows after them.
+            X_fit.attrs["n_original"] = len(X_or) if X_or is not None else 0
             # Seed bagging: average n_seeds models per fold (cheap, steady gain for GBDTs).
             p_va = test_part = hold_part = 0.0
             fold_iters, fold_imp = [], {}
@@ -235,7 +243,7 @@ def cross_validate(ctx: CVContext, spec: dict[str, Any], params: dict[str, Any],
     importance = dict(sorted(agg.items(), key=lambda t: -t[1]))
     return CVResult(oof, test_pred, hold_pred, [float(s) for s in fold_scores], float(cv),
                     float(np.std(fold_scores)), hold_score, threshold, best_iters, importance,
-                    ff.train.shape[1] + len(ff.target_encode), full_params)
+                    ff.train.shape[1] + ff.encoding.n_features, full_params)
 
 
 def save_result(save_dir: Path, result: CVResult, extra: dict[str, Any] | None = None) -> None:
