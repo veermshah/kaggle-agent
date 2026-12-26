@@ -357,7 +357,7 @@ python main.py submit prepare --exp-id N                        # then the usual
 ```
 
 - `build` only writes `workspaces/<slug>/notebooks/<name>/kernel/` (the script and `kernel-metadata.json`: private,
-  internet off). There is no option to change either. Datasets and models must already be on Kaggle; nothing is uploaded for you.
+  internet off). There is no option to change either. `--machine NvidiaTeslaT4` asks for two T4s, `--image` pins one of Kaggle's own images. Datasets and models must already be on Kaggle; nothing is uploaded for you.
 - `push` uploads your code, so it needs what a submission needs: your confirmation in a terminal, or `--autonomous`
   with `autosubmit` enabled and `automated_submissions` allowed. It refuses a folder edited after `build` and a name you
   already use on Kaggle.

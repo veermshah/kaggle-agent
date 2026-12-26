@@ -495,8 +495,8 @@ def cmd_notebook(args):
         if not args.script:
             raise UserError("notebook build needs --script")
         return nb.build(ws, tracker, client, args.name, Path(args.script), output=args.output, gpu=args.gpu,
-                        datasets=args.dataset, models=args.model, kernels=args.kernel, requires=args.requires,
-                        exp_id=args.exp_id, cv_score=args.cv_score, note=args.note or "")
+                        machine=args.machine, image=args.image, datasets=args.dataset, models=args.model,
+                        kernels=args.kernel, requires=args.requires, exp_id=args.exp_id, cv_score=args.cv_score, note=args.note or "")
     if args.action == "push":
         if not args.autonomous:
             if not sys.stdin.isatty():
@@ -815,6 +815,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--script", help="the .py or .ipynb file to run")
     sp.add_argument("--output", help="file the notebook writes (default: submission.<type of the sample submission>)")
     sp.add_argument("--gpu", action="store_true")
+    sp.add_argument("--machine", help="Kaggle's machine name, e.g. NvidiaTeslaT4 for two T4s (implies --gpu)")
+    sp.add_argument("--image", help="run on this exact Kaggle image: gcr.io/kaggle-.../python@sha256:...")
     sp.add_argument("--dataset", nargs="*", default=[], metavar="OWNER/NAME")
     sp.add_argument("--model", nargs="*", default=[], metavar="OWNER/MODEL/FRAMEWORK/VARIATION/VERSION")
     sp.add_argument("--kernel", nargs="*", default=[], metavar="OWNER/NAME", help="notebooks whose output it reads")

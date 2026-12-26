@@ -33,6 +33,8 @@ METADATA = "kernel-metadata.json"
 NAME = re.compile(r"(?=.{5,50}$)[a-z0-9]+(-[a-z0-9]+)*")         # a title that Kaggle turns into the same slug
 SOURCE = {"dataset": re.compile(r"[\w-]+/[\w-]+(/\d+)?"), "kernel": re.compile(r"[\w-]+/[\w-]+"),
           "model": re.compile(r"[\w-]+/[\w.-]+/[\w.-]+/[\w.-]+/\d+")}
+MACHINE = re.compile(r"[A-Za-z0-9]+")                                # e.g. NvidiaTeslaT4, two T4s; Kaggle has no list
+IMAGE = re.compile(r"gcr\.io/kaggle-[\w-]+/python@sha256:[0-9a-f]{64}")  # Kaggle's own images, by exact content
 WAITING = ("queued", "running", "new_script")                       # any other state than "complete" is a failure
 
 
@@ -104,7 +106,8 @@ def _local_cv(ws: Workspace, tracker: Tracker, exp_id: int | None, cv_score: flo
 
 
 def build(ws: Workspace, tracker: Tracker, client: KaggleClient, name: str, script: Path, *, output: str | None = None,
-          gpu: bool = False, datasets: list[str] = (), models: list[str] = (), kernels: list[str] = (),
+          gpu: bool = False, machine: str | None = None, image: str | None = None,
+          datasets: list[str] = (), models: list[str] = (), kernels: list[str] = (),
           requires: list[str] = (), exp_id: int | None = None, cv_score: float | None = None,
           note: str = "") -> dict[str, Any]:
     """Write the folder that `push` uploads. Local only, apart from asking Kaggle for the user's name."""
@@ -117,6 +120,10 @@ def build(ws: Workspace, tracker: Tracker, client: KaggleClient, name: str, scri
         for source in sources:
             if not SOURCE[kind].fullmatch(source):
                 raise SubmissionError(f"{source!r} is not a Kaggle {kind} reference")
+    if machine is not None and not MACHINE.fullmatch(machine):
+        raise SubmissionError(f"{machine!r} is not a Kaggle machine name such as NvidiaTeslaT4")
+    if image is not None and not IMAGE.fullmatch(image):
+        raise SubmissionError("The image must be one of Kaggle's own, given as gcr.io/kaggle-.../python@sha256:...")
     unknown = set(requires) - set(PERMISSIONS)
     if unknown:
         raise SubmissionError(f"Unknown requirement {sorted(unknown)}; known: {PERMISSIONS}")
@@ -148,9 +155,10 @@ def build(ws: Workspace, tracker: Tracker, client: KaggleClient, name: str, scri
         (kernel / METADATA).write_text(json.dumps({
             "id": f"{user}/{name}", "title": name, "code_file": code_file, "language": "python",
             "kernel_type": "notebook" if script.suffix == ".ipynb" else "script",
-            "is_private": True, "enable_internet": False, "enable_gpu": bool(gpu), "enable_tpu": False,
+            "is_private": True, "enable_internet": False, "enable_gpu": bool(gpu or machine), "enable_tpu": False,
             "competition_sources": [ws.slug], "dataset_sources": list(datasets), "model_sources": list(models),
-            "kernel_sources": list(kernels)}, indent=2), encoding="utf-8")
+            "kernel_sources": list(kernels), **({"machine_shape": machine} if machine else {}),
+            **({"docker_image": image} if image else {})}, indent=2), encoding="utf-8")
         state = _save(ws, {"name": name, "attempted": bool(old.get("attempted"))}, status="built",
                       kernel=f"{user}/{name}", output=output, digest=_digest(kernel), work=_work(kernel), requires=sorted(needs),
                       cv_score=cv, cv_source=f"experiment {exp_id}" if exp_id is not None else "reported", note=note)

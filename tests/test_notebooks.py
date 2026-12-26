@@ -73,6 +73,24 @@ def test_build_writes_a_private_offline_notebook(comp, tracker, kaggle, script):
     assert kaggle.pushed == [] and tracker.list_experiments(SLUG) == []
 
 
+def test_build_can_ask_for_a_machine_and_a_fixed_image(comp, tracker, kaggle, script):
+    path = comp.root / "notebooks/first-model/kernel/kernel-metadata.json"
+    nb.build(comp, tracker, kaggle, "first-model", script)
+    plain = json.loads(path.read_text())
+    assert "machine_shape" not in plain and "docker_image" not in plain and plain["enable_gpu"] is False
+    image = "gcr.io/kaggle-private-byod/python@sha256:" + "0f" * 32
+    nb.build(comp, tracker, kaggle, "first-model", script, machine="NvidiaTeslaT4", image=image)
+    meta = json.loads(path.read_text())
+    assert meta["machine_shape"] == "NvidiaTeslaT4" and meta["docker_image"] == image and meta["enable_gpu"] is True
+
+
+@pytest.mark.parametrize("bad", [{"machine": "T4 x2; rm"}, {"image": "docker.io/someone/python:latest"},
+                                 {"image": "gcr.io/kaggle-private-byod/python:latest"}])
+def test_build_refuses_other_machines_and_images(comp, tracker, kaggle, script, bad):
+    with pytest.raises(SubmissionError):
+        nb.build(comp, tracker, kaggle, "first-model", script, **bad)
+
+
 @pytest.mark.parametrize("bad", [{"name": "Bad Name"}, {"name": "abc"}, {"datasets": ["weights"]},
                                  {"output": "../submission.csv"}, {"output": "submission.parquet"},
                                  {"cv_score": float("nan")}, {"cv_score": 0.8, "exp_id": 1}, {"requires": ["luck"]}])
