@@ -102,7 +102,10 @@ sets is in train.csv or our pool. Their pool is not public: the dates rule out t
 | Phi-4: theirs / ours | 0.757 / 0.627 | 0.517 / 0.412 |
 | Qwen3-14B: theirs / ours | 0.761 / 0.646 | 0.507 / 0.444 |
 | Mistral-24B in 4 bits: theirs | 0.758 | 0.538 |
+| Gemma-4 31B / OLMo-3.1 32B in 4 bits: theirs | 0.759 / 0.747 | 0.515 / 0.510 |
 | Three of theirs / three of ours | **0.783** (0.773 to 0.793) / 0.662 | **0.553** (0.523 to 0.587) / 0.428 |
+| Their three, with Gemma / with OLMo / with both | 0.785 / 0.784 / **0.789** | 0.552 / 0.559 / 0.558 |
+| OLMo on top of the other four, difference | +0.004 (+0.001 to +0.008) | +0.006 (-0.002 to +0.014) |
 | Theirs with 10% of ours, difference | -0.001 (-0.004 to +0.001) | -0.010 (-0.019 to -0.002) |
 
 **Is the forward pass right?** 632 training passages, which the readers know; every wrong reading has to lose:
@@ -116,7 +119,8 @@ sets is in train.csv or our pool. Their pool is not public: the dates rule out t
 | eos and mean blocks interleaved | 0.796 | 0.886 | 0.907 |
 | last token instead of `<eos>` | 0.812 | 0.911 | 0.894 |
 
-The last row barely differs in accuracy for Qwen, but its loss is worse for all three.
+The last row barely differs in accuracy for Qwen, but its loss is worse for all three. For Gemma it is a near tie (loss 0.515 against
+0.528 for the proper reading), so `check` lets that one mistake tie and still fails if it wins by more than two standard errors.
 
 **Why theirs are better.** Known from their `meta.json`: all layers instead of our first two thirds; dropout 0.25 to 0.3 on the heads'
 input and none in the LoRA; stage 2 at 1e-5 to 2e-5 (ours 5e-5) with, it seems, three groupings of every passage per epoch; 5% groups with
@@ -132,7 +136,7 @@ Open Pool copy has no served model. The same pipeline version is listed in their
 
 TF-IDF 0.32; LoRA reader 0.54 to 0.56; two-stage training on a public pool 0.59; larger pools 0.65; GLM likelihood features
 0.69 to 0.73; Qwen3.8-27B reader 0.754; joint readers of several answers (Phi-4, Qwen3-14B) 0.764; plus Mistral-24B 0.769.
-Gemma-4 31B as well 0.773. Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
+Gemma-4 31B as well 0.773; groups of up to six answers 0.775 to 0.776. Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
 made with the same settings as the organisers', and on stronger joint readers.
 
 ## Rules on data
@@ -169,7 +173,7 @@ Plan with the public parts. Times marked * are from public notebooks, the others
 | Part | Time | Everybody has it? |
 |---|---|---|
 | public 0.773 notebook: lean base, four published readers, GLM and Kimi likelihoods, reviews | up to 5.3 h* | yes |
-| fifth published reader (OLMo-3.1 32B, 4 bits) | about 0.8 h | weights yes, not in that notebook |
+| fifth published reader (OLMo-3.1 32B, 4 bits) | about 0.8 h | weights yes, not in the public notebooks scored so far |
 | our continued readers, each in place of the published one | 0 h extra (14B: 16 min* each) | no |
 | our reader from scratch in their layout | about 0.4 h | no |
 
