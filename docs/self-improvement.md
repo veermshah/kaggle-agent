@@ -42,10 +42,17 @@ structures, plus real datasets bundled with scikit-learn. No Kaggle data and no 
 | `test` | the adoption decision | nothing |
 
 A replay gives a policy a simulated time budget. Each round it proposes experiments, they run, and the clock advances
-by their training time. The model with the best CV is scored on the hidden test set at 25%, 50% and 100% of the
+by their cost. The model with the best CV is scored on the hidden test set at 25%, 50% and 100% of the
 budget. Scores are scaled so 0 is a default LightGBM and 1 is a frozen strong reference; the task score is the mean of
 the three. Results are cached by content, so a repeated experiment costs nothing and has the same duration for every
 variant. That makes comparisons paired.
+
+Cost is a formula, not a measurement (`evolution/cost.py`): trees grown, their size and rows read, times coefficients
+fitted once to real CPU times. A measured time would make an idea look slower when the machine is busy. `search` and
+`select` have 4 tasks each and `test` has 8, because the adoption check resamples tasks. After a change to a generator
+or an expert list, run `python -m evolution.bench references --home DIR --seeds 0 1 2`: it rewrites
+`evolution/references.json`, and a task whose data no longer fits its reference is refused.
+`python -m evolution.bench measure --home DIR` scores the built-in heuristic.
 
 ## Loop
 
@@ -74,11 +81,11 @@ the built-in heuristic. A competition uses the adopted policy with `agent: {type
 
     # evolution/tasks.py
     @dataclass(frozen=True) class Task: name: str; split: str; seed: int; budget_seconds: float
-    def tasks(split: str | None = None) -> list[Task]
+    def tasks(split: str | None = None, seeds: tuple[int, ...] = (0,)) -> list[Task]
     def prepare(task: Task, home: Path) -> Workspace           # idempotent
 
     # evolution/bench.py
-    @dataclass class Replay: task: str; split: str; score: float; checkpoints: dict[str, float]; experiments: list[dict]; error: str | None
+    @dataclass class Replay: task: str; split: str; score: float; checkpoints: dict[str, float]; experiments: list[dict]; error: str | None; seed: int; info: dict
     def replay(propose: Callable[[ResearchContext, int], list[Proposal]], task: Task, home: Path) -> Replay
     def evaluate(variant_dir: Path, tasks: list[Task], home: Path, workers: int = 2) -> list[Replay]
     def compare(a: list[Replay], b: list[Replay], seed: int = 0) -> dict   # {"mean", "low", "high", "n"}: a - b, paired

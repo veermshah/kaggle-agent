@@ -1,0 +1,916 @@
+{
+ "additive-waves:0": {
+  "metric": "rmse",
+  "data": [
+   2000.0,
+   20000.0,
+   0.980629,
+   0.945392,
+   2.37072,
+   2.40649,
+   5.26585
+  ],
+  "low": 1.213676,
+  "high": 1.068301,
+  "gap_in_noise": 41.3,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "additive-waves:1": {
+  "metric": "rmse",
+  "data": [
+   2000.0,
+   20000.0,
+   1.06429,
+   0.972207,
+   2.18385,
+   2.17417,
+   5.0636
+  ],
+  "low": 1.162491,
+  "high": 1.053841,
+  "gap_in_noise": 36.6,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "additive-waves:2": {
+  "metric": "rmse",
+  "data": [
+   2000.0,
+   20000.0,
+   1.02972,
+   1.03831,
+   2.06461,
+   2.0076,
+   4.95636
+  ],
+  "low": 1.10472,
+  "high": 1.042992,
+  "gap_in_noise": 27.8,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "centres:0": {
+  "metric": "rmse",
+  "data": [
+   1200.0,
+   20000.0,
+   -4.78512,
+   -4.88878,
+   4.35992,
+   4.37085,
+   13.4104
+  ],
+  "low": 1.757374,
+  "high": 1.50434,
+  "gap_in_noise": 53.8,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "centres:1": {
+  "metric": "rmse",
+  "data": [
+   1200.0,
+   20000.0,
+   -1.76551,
+   -1.73526,
+   6.39598,
+   6.49155,
+   15.3564
+  ],
+  "low": 1.916211,
+  "high": 1.643449,
+  "gap_in_noise": 51.5,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "centres:2": {
+  "metric": "rmse",
+  "data": [
+   1200.0,
+   20000.0,
+   -0.827184,
+   -0.433527,
+   5.05557,
+   5.0963,
+   14.0352
+  ],
+  "low": 1.788501,
+  "high": 1.583343,
+  "gap_in_noise": 50.9,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "digits:0": {
+  "metric": "logloss",
+  "data": [
+   500.0,
+   1297.0,
+   0.52,
+   0.498072,
+   0.4996,
+   0.499996,
+   236.147
+  ],
+  "low": 0.079328,
+  "high": 0.059868,
+  "gap_in_noise": 4.0,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "digits:1": {
+  "metric": "logloss",
+  "data": [
+   500.0,
+   1297.0,
+   0.5,
+   0.505783,
+   0.5,
+   0.499967,
+   235.367
+  ],
+  "low": 0.087901,
+  "high": 0.067993,
+  "gap_in_noise": 3.9,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "digits:2": {
+  "metric": "logloss",
+  "data": [
+   500.0,
+   1297.0,
+   0.522,
+   0.497301,
+   0.499516,
+   0.499993,
+   237.226
+  ],
+  "low": 0.10784,
+  "high": 0.080515,
+  "gap_in_noise": 4.2,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "exact-values:0": {
+  "metric": "roc_auc",
+  "data": [
+   6000.0,
+   20000.0,
+   0.4975,
+   0.494,
+   0.499994,
+   0.499964,
+   176.988
+  ],
+  "low": 0.670825,
+  "high": 0.767813,
+  "gap_in_noise": 30.7,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "exact-values:1": {
+  "metric": "roc_auc",
+  "data": [
+   6000.0,
+   20000.0,
+   0.558,
+   0.5564,
+   0.496625,
+   0.496809,
+   176.318
+  ],
+  "low": 0.682508,
+  "high": 0.778082,
+  "gap_in_noise": 31.2,
+  "best": {
+   "model": "linear",
+   "features": [
+    "numeric_target_encoding"
+   ]
+  }
+ },
+ "exact-values:2": {
+  "metric": "roc_auc",
+  "data": [
+   6000.0,
+   20000.0,
+   0.5245,
+   0.5217,
+   0.499399,
+   0.499529,
+   178.211
+  ],
+  "low": 0.675341,
+  "high": 0.765385,
+  "gap_in_noise": 29.3,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "high-cardinality:0": {
+  "metric": "roc_auc",
+  "data": [
+   3000.0,
+   20000.0,
+   0.494,
+   0.5047,
+   0.499964,
+   0.499978,
+   4.51974
+  ],
+  "low": 0.695,
+  "high": 0.746881,
+  "gap_in_noise": 17.6,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "high-cardinality:1": {
+  "metric": "roc_auc",
+  "data": [
+   3000.0,
+   20000.0,
+   0.527333,
+   0.50105,
+   0.499252,
+   0.499999,
+   4.48946
+  ],
+  "low": 0.729092,
+  "high": 0.773276,
+  "gap_in_noise": 19.0,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "high-cardinality:2": {
+  "metric": "roc_auc",
+  "data": [
+   3000.0,
+   20000.0,
+   0.497667,
+   0.4978,
+   0.499995,
+   0.499995,
+   4.53078
+  ],
+  "low": 0.729982,
+  "high": 0.774942,
+  "gap_in_noise": 22.2,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "irrelevant-columns:0": {
+  "metric": "roc_auc",
+  "data": [
+   1500.0,
+   20000.0,
+   0.486667,
+   0.4997,
+   0.499822,
+   0.5,
+   30.2877
+  ],
+  "low": 0.815582,
+  "high": 0.840518,
+  "gap_in_noise": 26.0,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "irrelevant-columns:1": {
+  "metric": "roc_auc",
+  "data": [
+   1500.0,
+   20000.0,
+   0.51,
+   0.5047,
+   0.4999,
+   0.499978,
+   30.583
+  ],
+  "low": 0.818742,
+  "high": 0.845132,
+  "gap_in_noise": 19.8,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "irrelevant-columns:2": {
+  "metric": "roc_auc",
+  "data": [
+   1500.0,
+   20000.0,
+   0.493333,
+   0.50025,
+   0.499956,
+   0.5,
+   30.4639
+  ],
+  "low": 0.809513,
+  "high": 0.838849,
+  "gap_in_noise": 22.5,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "missing-values:0": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   0.45,
+   0.44375,
+   0.497494,
+   0.496826,
+   15.5537
+  ],
+  "low": 0.607603,
+  "high": 0.530453,
+  "gap_in_noise": 32.7,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "missing-values:1": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   0.47,
+   0.46525,
+   0.499099,
+   0.498791,
+   19.106
+  ],
+  "low": 0.591331,
+  "high": 0.514871,
+  "gap_in_noise": 27.7,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "missing-values:2": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   0.464333,
+   0.4617,
+   0.498726,
+   0.498531,
+   18.4759
+  ],
+  "low": 0.607962,
+  "high": 0.535224,
+  "gap_in_noise": 30.6,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "outliers:0": {
+  "metric": "mae",
+  "data": [
+   1500.0,
+   20000.0,
+   0.721386,
+   0.875946,
+   5.71809,
+   5.28455,
+   17.6807
+  ],
+  "low": 2.187388,
+  "high": 1.904688,
+  "gap_in_noise": 45.9,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "outliers:1": {
+  "metric": "mae",
+  "data": [
+   1500.0,
+   20000.0,
+   0.560412,
+   0.363556,
+   4.85626,
+   5.33061,
+   16.9442
+  ],
+  "low": 2.185559,
+  "high": 1.938071,
+  "gap_in_noise": 45.1,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "outliers:2": {
+  "metric": "mae",
+  "data": [
+   1500.0,
+   20000.0,
+   0.777687,
+   0.868133,
+   4.80228,
+   5.42743,
+   16.8535
+  ],
+  "low": 2.160849,
+  "high": 1.945449,
+  "gap_in_noise": 38.6,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "pair-effects:0": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.5055,
+   0.4996,
+   0.49997,
+   0.5,
+   3.50054
+  ],
+  "low": 0.617253,
+  "high": 0.519889,
+  "gap_in_noise": 43.6,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "pair-effects:1": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.4905,
+   0.493,
+   0.49991,
+   0.499951,
+   3.53652
+  ],
+  "low": 0.621426,
+  "high": 0.538321,
+  "gap_in_noise": 37.2,
+  "best": {
+   "model": "glmboost"
+  }
+ },
+ "pair-effects:2": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.50125,
+   0.5097,
+   0.499998,
+   0.499906,
+   3.49585
+  ],
+  "low": 0.623798,
+  "high": 0.530656,
+  "gap_in_noise": 32.9,
+  "best": {
+   "model": "glmboost"
+  }
+ },
+ "photo:0": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   145.471,
+   146.13,
+   83.6911,
+   83.3695,
+   1406.13
+  ],
+  "low": 19.350869,
+  "high": 18.706852,
+  "gap_in_noise": 17.3,
+  "best": {
+   "model": "extratrees"
+  }
+ },
+ "photo:1": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   144.43,
+   144.947,
+   83.3862,
+   83.8123,
+   1400.74
+  ],
+  "low": 19.700263,
+  "high": 18.847384,
+  "gap_in_noise": 23.8,
+  "best": {
+   "model": "extratrees"
+  }
+ },
+ "photo:2": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   148.1,
+   145.63,
+   83.7133,
+   83.6246,
+   1403.13
+  ],
+  "low": 19.795806,
+  "high": 18.95667,
+  "gap_in_noise": 23.3,
+  "best": {
+   "model": "extratrees"
+  }
+ },
+ "ratios:0": {
+  "metric": "rmse",
+  "data": [
+   2500.0,
+   20000.0,
+   1.22187,
+   1.22386,
+   2.00386,
+   2.00554,
+   6.64705
+  ],
+  "low": 0.540584,
+  "high": 0.424656,
+  "gap_in_noise": 42.2,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "ratios:1": {
+  "metric": "rmse",
+  "data": [
+   2500.0,
+   20000.0,
+   1.22826,
+   1.22682,
+   2.03474,
+   2.01175,
+   6.8623
+  ],
+  "low": 0.528878,
+  "high": 0.42966,
+  "gap_in_noise": 33.4,
+  "best": {
+   "model": "catboost",
+   "features": [
+    "numeric_interactions"
+   ]
+  }
+ },
+ "ratios:2": {
+  "metric": "rmse",
+  "data": [
+   2500.0,
+   20000.0,
+   1.23335,
+   1.22268,
+   1.97942,
+   2.00721,
+   6.6138
+  ],
+  "low": 0.554131,
+  "high": 0.430138,
+  "gap_in_noise": 32.9,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "row-aggregates:0": {
+  "metric": "roc_auc",
+  "data": [
+   2500.0,
+   20000.0,
+   0.488,
+   0.4736,
+   0.499856,
+   0.499303,
+   17.8113
+  ],
+  "low": 0.740195,
+  "high": 0.766915,
+  "gap_in_noise": 15.5,
+  "best": {
+   "model": "catboost",
+   "features": [
+    "row_stats"
+   ]
+  }
+ },
+ "row-aggregates:1": {
+  "metric": "roc_auc",
+  "data": [
+   2500.0,
+   20000.0,
+   0.4688,
+   0.48275,
+   0.499026,
+   0.499702,
+   17.7838
+  ],
+  "low": 0.7409,
+  "high": 0.769636,
+  "gap_in_noise": 19.9,
+  "best": {
+   "model": "catboost",
+   "features": [
+    "row_stats"
+   ]
+  }
+ },
+ "row-aggregates:2": {
+  "metric": "roc_auc",
+  "data": [
+   2500.0,
+   20000.0,
+   0.482,
+   0.4792,
+   0.499676,
+   0.499567,
+   17.7777
+  ],
+  "low": 0.744884,
+  "high": 0.773151,
+  "gap_in_noise": 20.0,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "segments:0": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   0.914,
+   0.9184,
+   0.837817,
+   0.835429,
+   7.00629
+  ],
+  "low": 0.617686,
+  "high": 0.560675,
+  "gap_in_noise": 24.9,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "segments:1": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   1.06433,
+   1.0445,
+   0.795945,
+   0.794179,
+   6.98475
+  ],
+  "low": 0.662494,
+  "high": 0.60024,
+  "gap_in_noise": 41.2,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "segments:2": {
+  "metric": "logloss",
+  "data": [
+   3000.0,
+   20000.0,
+   0.894333,
+   0.90765,
+   0.814351,
+   0.821353,
+   7.05888
+  ],
+  "low": 0.613449,
+  "high": 0.565282,
+  "gap_in_noise": 36.0,
+  "best": {
+   "model": "catboost"
+  }
+ },
+ "skewed-target:0": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   49.0955,
+   50.1901,
+   94.2468,
+   119.817,
+   102.25
+  ],
+  "low": 34.653137,
+  "high": 29.62458,
+  "gap_in_noise": 31.6,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "skewed-target:1": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   52.887,
+   51.1183,
+   86.1808,
+   79.3369,
+   94.1672
+  ],
+  "low": 33.909349,
+  "high": 29.740164,
+  "gap_in_noise": 34.3,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "skewed-target:2": {
+  "metric": "mae",
+  "data": [
+   2500.0,
+   20000.0,
+   41.0259,
+   41.9729,
+   72.7017,
+   69.5969,
+   80.6968
+  ],
+  "low": 27.456937,
+  "high": 24.322736,
+  "gap_in_noise": 25.9,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "sparse-linear:0": {
+  "metric": "rmse",
+  "data": [
+   1500.0,
+   20000.0,
+   2.12997,
+   2.15011,
+   5.60429,
+   5.48777,
+   29.7268
+  ],
+  "low": 4.266958,
+  "high": 4.141031,
+  "gap_in_noise": 16.7,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "sparse-linear:1": {
+  "metric": "rmse",
+  "data": [
+   1500.0,
+   20000.0,
+   1.33228,
+   1.41875,
+   5.65549,
+   5.53139,
+   29.7589
+  ],
+  "low": 4.220254,
+  "high": 4.114753,
+  "gap_in_noise": 17.9,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "sparse-linear:2": {
+  "metric": "rmse",
+  "data": [
+   1500.0,
+   20000.0,
+   2.0573,
+   2.00778,
+   5.20132,
+   5.13225,
+   29.1563
+  ],
+  "low": 4.211593,
+  "high": 4.120518,
+  "gap_in_noise": 15.1,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "value-frequency:0": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.4435,
+   0.43425,
+   0.496797,
+   0.495658,
+   4.49294
+  ],
+  "low": 0.582821,
+  "high": 0.54981,
+  "gap_in_noise": 23.2,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ },
+ "value-frequency:1": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.4535,
+   0.45065,
+   0.497833,
+   0.497559,
+   4.50852
+  ],
+  "low": 0.596315,
+  "high": 0.560467,
+  "gap_in_noise": 19.8,
+  "best": {
+   "model": "ensemble",
+   "method": "stack"
+  }
+ },
+ "value-frequency:2": {
+  "metric": "logloss",
+  "data": [
+   4000.0,
+   20000.0,
+   0.42925,
+   0.42455,
+   0.494969,
+   0.494275,
+   4.49977
+  ],
+  "low": 0.589844,
+  "high": 0.555045,
+  "gap_in_noise": 21.5,
+  "best": {
+   "model": "ensemble",
+   "method": "hill_climb"
+  }
+ }
+}
