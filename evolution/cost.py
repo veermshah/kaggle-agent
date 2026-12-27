@@ -70,8 +70,12 @@ class Meter:
     seconds = 0.0
 
 
+class OverBudget(Exception):
+    """The experiment already costs more than any replay allows, so finishing it would only waste real time."""
+
+
 @contextmanager
-def metered() -> Iterator[Meter]:
+def metered(limit: float = math.inf) -> Iterator[Meter]:
     """Charge every fit and prediction made inside the block. The model families are the one place all training goes
     through, search trials included.
 
@@ -89,6 +93,8 @@ def metered() -> Iterator[Meter]:
             full = fullness(X_tr) if "bins" in rates else 1.0
             last.update(work(name, params, len(X_tr), X_tr.shape[1], result.best_iteration, n_classes, full))
             meter.seconds += sum(rates.get(unit, 0.0) * amount for unit, amount in last.items() if unit != "pred")
+            if meter.seconds > limit:
+                raise OverBudget(f"charged {meter.seconds:.0f} s so far")
             return result
 
         def charged_predict(model, X, task):

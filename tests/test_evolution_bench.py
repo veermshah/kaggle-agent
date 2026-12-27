@@ -183,6 +183,15 @@ def test_cost_follows_the_work_and_not_the_clock(home):
     assert tune > one
 
 
+def test_a_search_that_can_never_fit_is_cut_off(home):
+    """It counts as not finished in time, now and from the cache, and only the first of its trials really ran."""
+    search = {"kind": "tune", "model": "lgbm", "features": [], "n_trials": 20}
+    small = replace(TINY, budget_seconds=1.0)
+    first, again = (replay(scripted([search]), small, home) for _ in range(2))
+    assert first.experiments == again.experiments and again.info["cache_hits"] == 1 and first.info["wall"] < 10
+    assert first.experiments[0]["status"] == "timeout" and first.experiments[0]["cv"] is None and first.score == 0
+
+
 def test_every_rate_belongs_to_a_unit_of_work():
     params = {"rf": {"n_estimators": 10}, "linear": {}, "catboost": {"depth": 6}, "xgb": {}}
     for name, rates in cost.RATES.items():

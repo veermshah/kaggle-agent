@@ -164,7 +164,8 @@ class _Run:
         self.ws, self.cache, self.budget, self.tracker = ws, cache, budget, Tracker()
         config = ws.load_config()
         self.metric, self.task_type = get_metric(config["metric"]), config["task_type"]
-        self.data = f"{config['dataset_version']}|{ws.load_validation()['version']}"
+        # The budget decides where an experiment is cut off, so it is part of what identifies a result.
+        self.data = f"{config['dataset_version']}|{ws.load_validation()['version']}|{budget}"
         self.clock, self.hits = 0.0, 0
         self.keys: dict[int, str] = {}              # experiment id -> content key
         self.finished: list[tuple[float, float, int]] = []      # clock, CV, experiment id
@@ -239,7 +240,7 @@ class _Run:
         if cached:
             self.hits += 1
             return cached
-        with metered() as meter:
+        with metered(self.budget) as meter:     # cut off long before a hopeless search has really finished
             execute(exp["id"], self.tracker)
         seconds = round(meter.seconds + overhead(exp["spec"]), 3)
         row, out = self.tracker.get_experiment(exp["id"]), self.ws.experiment_dir(exp["id"])
