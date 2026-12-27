@@ -33,6 +33,7 @@ Published readers (`stupidxie/ntl-v24-assets`, CC0) and training in their layout
 python -m solvers.llm_id.bicluster check --reader DIR --base DIR --train train.csv            # is the forward pass right?
 python -m solvers.llm_id.bicluster read --reader DIR --base DIR --texts fresh.parquet --out scores.npz
 python -m solvers.llm_id.bicluster continue --reader DIR --base DIR --pool pool.parquet --train train.csv --out DIR
+python -m solvers.llm_id.bicluster soup --reader RUN/fold0 RUN/fold1 RUN/final --out DIR             # average our own adapters
 python -m solvers.llm_id.reader run --preset spark-cluster-qwen14b --train train.csv --pool pool.parquet --out RUN
 ```
 
@@ -128,6 +129,49 @@ a passage of another prompt; two or three runs averaged in weight space. The gap
 against 0.564), so grouping is not the reason. Which of the differences matters is not measured. Not known: their pool and their
 first stage.
 
+### Our own reader in their layout, and their Qwen reader trained further (December 26)
+
+`spark-cluster-qwen14b`: 142,503 pool passages once (13 h), then train.csv. Out of fold 0.678 (0.660 to 0.695) against 0.639 for our first
+14B reader. `continue`: their Qwen3-14B on 54,000 of the same passages plus two copies of train.csv (5.4 h).
+
+These sets lack 6 of the 18 models each, so naming an absent one is always wrong and anything that steers away from them looks like a gain
+(aryanawasthiteykik's public "fake gain" notebook). Hence two columns: the choice among all 18, and among the models that are present.
+
+| Balanced accuracy | kirderf, all / present | coltondowning, all / present |
+|---|---|---|
+| Qwen3-14B: theirs | 0.761 / 0.810 | 0.507 / 0.549 |
+| Qwen3-14B: ours from scratch in their layout | 0.699 / 0.757 | 0.432 / 0.494 |
+| the same before train.csv | 0.683 / 0.754 | 0.449 / 0.491 |
+| Qwen3-14B: theirs, continued by us | 0.761 / 0.821 | 0.531 / 0.563 |
+| All five of theirs, published weights / equal weights, all 18 | 0.789 / 0.792 | 0.558 / 0.553 |
+
+| Difference to the five with equal weights, present models only | kirderf | coltondowning |
+|---|---|---|
+| continued Qwen in place of theirs | +0.004 (+0.001 to +0.008) | +0.014 (+0.003 to +0.026) |
+| continued Qwen as a sixth reader | +0.003 (0.000 to +0.007) | +0.018 (+0.008 to +0.028) |
+| our scratch reader as a sixth | -0.002 (-0.005 to +0.002) | +0.007 (-0.006 to +0.021) |
+| any one of the five left out, all 18 | -0.001 to -0.005 | -0.006 to +0.005 |
+
+With the published weights the swap is worth only +0.000 and +0.003, and among all 18 the kirderf gain is +0.0015 (-0.003 to +0.005). These are
+several looks at the same passages, so read the small gains as hints.
+
+**Why our scratch reader stays 0.05 to 0.07 behind.** Layout, base model and forward pass are the same, and the gap is as wide on
+coltondowning as on kirderf, so it is not about kirderf's style. What was checked:
+
+- Where: Claude (right sibling 0.80 against 0.87) and GPT (0.69 against 0.75), not Gemini (0.69 against 0.68). For GPT-5.6 Luna, Sol and
+  Terra 98 to 100% of our pool comes from one source (adisak); for Claude 58 to 66%.
+- Amount of training: accuracy on pool passages the reader had not seen yet kept rising to the last step (0.65 at half of stage 1, 0.70 to
+  0.74 at the end), so one pass over 142,503 passages did not exhaust it. Part of that rise is the falling learning rate.
+- Averaging: their file is the mean of two runs. The mean of our five fold readers and the final one (`soup`) scores 0.704 / 0.760 on
+  kirderf and 0.428 / 0.495 on coltondowning: +0.005 (+0.001 to +0.009) and -0.005 (-0.015 to +0.005) among all 18, so at most a tenth of the gap.
+  Averaging separate stage 1 runs, as their file names suggest, was not tried.
+- Unknown: the size of their pool and their first stage. No published `meta.json` says; `stage1_per_model: 59398` is from our own continued
+  run, where the field holds the number of passages.
+
+**What a further reader can add.** Five readers of about 0.76 make 0.79, and each is worth 0.001 to 0.005 on kirderf. So even a scratch reader as
+good as theirs would add little. Training theirs further is cheaper and did more: accuracy on each new batch, measured before learning from
+it, rose from 0.717 to 0.752 (first to last fifth of the run, train.csv copies included) and had not levelled off.
+
 **New data they cannot have used in full:** `adisak/name-that-llm-generated-passages-18-models` (CC BY 4.0, December 3): 111,480
 passages, 8,900 prompts with 12 models each on average, served model recorded per row. Our first pool lost all of it because the
 Open Pool copy has no served model. The same pipeline version is listed in their other dataset (`ntl-v20-models`) two days earlier.
@@ -136,7 +180,9 @@ Open Pool copy has no served model. The same pipeline version is listed in their
 
 TF-IDF 0.32; LoRA reader 0.54 to 0.56; two-stage training on a public pool 0.59; larger pools 0.65; GLM likelihood features
 0.69 to 0.73; Qwen3.8-27B reader 0.754; joint readers of several answers (Phi-4, Qwen3-14B) 0.764; plus Mistral-24B 0.769.
-Gemma-4 31B as well 0.773; groups of up to six answers 0.775 to 0.776. Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
+Gemma-4 31B as well 0.773; groups of up to six answers 0.775 to 0.776 (alone +0.001 to +0.002; groups of eight +0.001); four readers with equal
+weights 0.780, against 0.769 for the same team's run with the published weights, though they also changed the time limits (nomechka). Two other
+reweightings that take from Mistral report 0.778 and 0.779. Titles with 0.795 to 0.814 are version names, not scores we could confirm. Prizes start around 0.835. Public notes put the rest of the gap in sibling confusions, which depend on training passages
 made with the same settings as the organisers', and on stronger joint readers.
 
 ## Rules on data
