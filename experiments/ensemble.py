@@ -285,9 +285,13 @@ def select_members(ctx: CVContext, candidates: list[dict], top_k: int,
     """Pick up to top_k members automatically: diverse families and feature sets first, skipping near-copies
     (OOF correlation above max_corr). Members a spec lists explicitly never come through here."""
     chosen, columns = [], []
-    for exp in diverse_order(candidates, ctx.metric.greater_is_better):
+    ordered = diverse_order(candidates, ctx.metric.greater_is_better)
+    for i, exp in enumerate(ordered):
         path = ctx.ws.experiment_dir(exp["id"]) / "oof.npy"
         if len(chosen) >= top_k:
+            rest = sorted(ordered[i:], key=lambda e: e["cv_score"], reverse=ctx.metric.greater_is_better)
+            log.info("no room for %d more candidates (top_k %d); name one with `ensemble --members` to use it: %s",
+                     len(rest), top_k, ", ".join(f"{e['id']} ({e['cv_score']:.6f})" for e in rest))
             break
         if not path.exists():
             continue

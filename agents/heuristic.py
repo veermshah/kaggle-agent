@@ -309,15 +309,22 @@ class HeuristicAgent:
     def _ensemble_proposals(ctx: ResearchContext, best: dict[str, Any], seed: int) -> list[Proposal]:
         rank_metric = ctx.metric == "roc_auc" and ctx.task_type == "binary"
         base = {"kind": "ensemble", "seed": seed}
+        # With many rows a stack can weigh more members: 120 beat 60 in every fold of playground-series-s6e12
+        # (+0.000067 AUC). On two small competitions one got better and one worse.
+        stack = {**base, "method": "stack", "top_k": 60 if ctx.n_train_rows <= SMALL_DATA_ROWS else 120}
         climb = {**base, "method": "hill_climb", "allow_negative": True, "top_k": 40}
         if ctx.task_type != "regression":
             climb["space"] = "logit"
         out = [Proposal(climb, f"A hill-climbed blend of diverse models, small negative weights allowed, beats the "
                                f"best single model ({best['cv_score']:.6f}) because their errors differ.",
                         "ensemble:hill_climb_signed"),
-               Proposal({**base, "method": "stack", "top_k": 60},
+               Proposal(stack,
                         "A regularized linear meta-model on the members' logits (fit in nested CV) uses many "
                         "correlated members at once and beats a sparse blend.", "stack:linear")]
+        if ctx.outside and ctx.task_type == "binary":
+            out.append(Proposal({**stack, "outside": ctx.outside},
+                                f"Other people's published predictions (set {ctx.outside}) make errors our own models "
+                                "do not, so a stack of both beats a stack of ours.", "stack:outside"))
         if rank_metric:
             out.append(Proposal({**base, "method": "hill_climb", "space": "rank", "top_k": 20},
                                 "AUC only depends on ranks, so blending ranks removes calibration differences "
@@ -407,7 +414,17 @@ class HeuristicAgent:
                 "feature_params": e["feature_params"], "target_transform": e["target_transform"], "seed": e["seed"],
                 **self._base(e), **changes}
 
-    def _retune(self, ctx: ResearchContext, e: dict[str, Any], i: int) -> Proposal:
+    @staticmethod
+    def _tried(ctx: ResearchContext, e: dict[str, Any], arm: str) -> bool:
+        """Whether this refinement already ran on this very experiment. Had it helped, there would be a new leader.
+        On playground-series-s6e12 a first long search or bigger seed bag beat its leader 13 times out of 23, a
+        repeat never did in 20 runs and 29 hours. The cheap refinements repeat freely: they feed the ensembles."""
+        return any(x["arm"] == arm and x.get("parent_id") == e["id"] and x["status"] != "cancelled"
+                   for x in ctx.experiments)
+
+    def _retune(self, ctx: ResearchContext, e: dict[str, Any], i: int) -> Proposal | None:
+        if self._tried(ctx, e, "refine:retune"):
+            return None
         times = 2 + sum(x["kind"] == "tune" and x["model"] == e["model"] for x in ctx.experiments)
         factor = min(times, 4)
         spec = self._spec_of(e, kind="tune", params={}, seed=1000 + i, n_trials=ctx.loop["tune_trials"] * factor,
@@ -448,7 +465,9 @@ class HeuristicAgent:
                         f"{e['model']} from exp {e['id']} {'with' if what == 'add' else 'without'} {name} makes "
                         "different errors at a similar score, which helps the ensemble.", "refine:subset")
 
-    def _bigger_bag(self, ctx: ResearchContext, e: dict[str, Any], i: int) -> Proposal:
+    def _bigger_bag(self, ctx: ResearchContext, e: dict[str, Any], i: int) -> Proposal | None:
+        if self._tried(ctx, e, "refine:bag"):
+            return None
         n_seeds = min(10, max(int(e.get("n_seeds") or 1), int(ctx.loop.get("bag_seeds", 3))) + 2)
         return Proposal(self._spec_of(e, n_seeds=n_seeds, seed=e["seed"] + 1 + i),
                         f"{n_seeds} fresh seeds per fold of exp {e['id']} average out more variance than "

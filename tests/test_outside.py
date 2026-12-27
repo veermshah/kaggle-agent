@@ -130,3 +130,38 @@ def test_logistic_fit_is_the_same_in_blocks(monkeypatch):
     whole = fit_linear("binary", X, y, 1e-4)
     monkeypatch.setattr("experiments.blending.BLOCK_ROWS", 700)
     np.testing.assert_allclose(fit_linear("binary", X, y, 1e-4), whole, atol=1e-8)
+
+
+def test_the_loop_stacks_with_the_set_chosen_for_it(comp, tracker):
+    from agents.base import build_context
+    from agents.heuristic import HeuristicAgent
+    ws, _, files, register, ids = comp
+
+    def stacks():
+        ctx = build_context(ws, tracker)
+        props = HeuristicAgent._ensemble_proposals(ctx, ctx.experiments[0], 0)
+        return {p.arm: p.spec.get("outside") for p in props if p.spec["method"] == "stack"}
+    register([files("a")])
+    assert stacks() == {"stack:linear": None}                   # registering a set does not put it to use
+    with pytest.raises(ValueError, match="No outside set"):
+        outside.use(ws, "missing")
+    outside.use(ws, "bank")
+    assert stacks() == {"stack:linear": None, "stack:outside": "bank"}      # our own models alone stay an option
+    config = ws.load_config()
+    ws.save_config({**config, "rules": {**config["rules"], "external_data": "forbidden"}})
+    assert stacks() == {"stack:linear": None}
+    ws.save_config(config)
+    outside.use(ws, None)
+    assert stacks() == {"stack:linear": None} and not ws.load_config().get("loop")
+
+
+def test_only_a_person_chooses_the_set_on_the_command_line(comp, monkeypatch):
+    import main
+    ws, _, files, register, _ = comp
+    register([files("a")])
+    assert main.run(["outside", "use", "-c", ws.slug, "--name", "bank"])[0] == 0
+    assert ws.load_config()["loop"]["outside"] == "bank"
+    assert main.run(["outside", "list", "-c", ws.slug])[1]["result"][0]["in_use"]
+    monkeypatch.setenv("KAGGLE_AGENT_ROLE", "agent")
+    assert main.run(["outside", "use", "-c", ws.slug, "--name", "none"])[0] != 0
+    assert ws.load_config()["loop"]["outside"] == "bank"

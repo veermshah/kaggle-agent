@@ -50,6 +50,7 @@ class ResearchContext:
     loop: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
     has_original: bool = False      # an original dataset is registered and external data is allowed
+    outside: str | None = None      # set of published predictions a person chose for the loop's stacks
     cardinality: dict[str, int] = field(default_factory=dict)      # distinct values per raw column in train
 
     @property
@@ -94,6 +95,8 @@ def improvement_threshold(loop: dict[str, Any], best: dict[str, Any] | None, can
 def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
     import json
 
+    from experiments import outside
+
     config, profile = ws.load_config(), ws.load_profile()
     validation = ws.load_validation()
     if config.get("external"):
@@ -124,7 +127,8 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
         experiments.append({
             "id": e["id"], "kind": e["kind"], "model": e["model_family"], "status": e["status"],
             "fingerprint": e["fingerprint"],
-            "arm": e["arm"], "hypothesis": e["hypothesis"], "features": e["spec"].get("features", []),
+            "arm": e["arm"], "parent_id": e["parent_id"], "hypothesis": e["hypothesis"],
+            "features": e["spec"].get("features", []),
             "feature_params": e["spec"].get("feature_params", {}),
             "target_transform": e["spec"].get("target_transform", "none"), "seed": e["spec"].get("seed"),
             "spec_params": e["spec"].get("params", {}), "params": e["params"],
@@ -155,5 +159,6 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
         running=sum(x["status"] == "running" for x in experiments),
         loop=loop, warnings=profile.get("warnings", []),
         cardinality={c: int(v["nunique"]) for c, v in (profile.get("columns") or {}).items() if v.get("nunique")},
+        outside=outside.in_use(ws, config),
         has_original=bool(config.get("original")) and config.get("rules", {}).get("external_data") == "allowed",
     )
