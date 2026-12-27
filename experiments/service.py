@@ -184,6 +184,7 @@ def execute(exp_id: int, tracker: Tracker | None = None) -> dict[str, Any]:
             members = (select_members(ctx, candidates, spec["top_k"], spec.get("max_corr", DEFAULT_MAX_CORR))
                        if spec.get("auto_members") else candidates)
             result, extra = run_ensemble(ctx, spec, members)
+            extra["left_out"] = sorted({c["id"] for c in candidates} - {m["id"] for m in members})
         save_result(exp_dir, result, extra)
         monitor.stop()
         tracker.update_experiment(

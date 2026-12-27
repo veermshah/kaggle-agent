@@ -83,6 +83,15 @@ def test_automatic_selection_reaches_other_families_and_feature_sets(binary):
     assert {0, 3, 4, 5} == {m["id"] for m in select_members(binary, members, 4)}
 
 
+def test_selection_says_which_candidates_had_no_room(binary, caplog):
+    members = _members(binary, [0.5, 0.7, 0.8, 0.9])
+    with caplog.at_level("INFO"):
+        select_members(binary, members, 4)
+        assert "no room" not in caplog.text
+        assert [m["id"] for m in select_members(binary, members, 2)] == [0, 1]
+    assert "no room for 2 more" in caplog.text and "2 (" in caplog.text and "3 (" in caplog.text
+
+
 def test_spec_options_and_fingerprints():
     plain = {"kind": "ensemble", "members": [3, 1, 2]}
     assert "space" not in normalize_spec({**plain, "space": "prob", "allow_negative": False, "max_corr": None})
