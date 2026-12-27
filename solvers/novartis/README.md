@@ -30,3 +30,20 @@ attached. It finds the data by itself and takes well under a minute.
   0.005 above the first version. The standard error of that gain over resampled patients is about 0.002.
 - The standard error of the score is about 0.023 on the public split and 0.017 on the private one, so a single
   leaderboard step of 0.01 says little. Compare models with `evaluate.compare`, on the same patients.
+
+## Tried on 27 December 2026, no gain beyond noise
+
+Change in C against the current blend, 5 x 5 registry folds, with the standard error over resampled patients:
+
+| Idea | Change | SE |
+|---|---|---|
+| "seen in 3 or more visit tables on days 77 to 99" in the three linear members | +0.0013, +0.0011 on other folds | 0.0010 |
+| a ridge Cox pulled towards the signs in `ClinicalScore` as one more vote | +0.0009, +0.0006 on other folds | 0.0008 |
+| both together | +0.0021, +0.0017 on other folds | 0.0012 |
+| restricted mean survival time from pseudo-observations, three versions, as one more vote | -0.0002 to +0.0002 | 0.0006 to 0.0008 |
+| clinical score with two votes instead of one in the trial blend | -0.0003, -0.0010 on other folds | 0.0013 |
+
+Both sets of folds use the same patients, so the second number is not independent evidence.
+
+The number of patients is what limits the score. Trained on 115, 230, 460, 690 and 917 patients the blend reaches
+0.614, 0.637, 0.647, 0.653 and 0.660 (standard error about 0.004 each).
