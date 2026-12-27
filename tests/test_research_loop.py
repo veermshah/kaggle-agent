@@ -126,6 +126,15 @@ def test_proposed_ensembles_are_valid_for_the_task(loop, baselines, task, metric
         check_ensemble(SimpleNamespace(metric=get_metric(metric), task=task), normalize_spec(prop.spec, task), [{}, {}])
 
 
+def test_a_stack_takes_more_members_when_there_are_rows_to_weigh_them(loop, baselines):
+    def limits(rows):
+        ctx = _ctx(baselines, loop, n_train_rows=rows, outside="bank")
+        return {p.arm: p.spec["top_k"] for p in HeuristicAgent._ensemble_proposals(ctx, baselines[0], 0)
+                if p.arm.startswith("stack")}
+    assert limits(500_000) == {"stack:linear": 120, "stack:outside": 120}
+    assert limits(9_000) == {"stack:linear": 60, "stack:outside": 60}
+
+
 def test_agent_never_runs_out_of_ideas(loop, baselines):
     """Run the agent for many rounds in which nothing helps: it must keep producing new, valid, distinct specs."""
     agent, exps, seen, kinds = HeuristicAgent(["distance"]), list(baselines), set(), set()

@@ -309,17 +309,20 @@ class HeuristicAgent:
     def _ensemble_proposals(ctx: ResearchContext, best: dict[str, Any], seed: int) -> list[Proposal]:
         rank_metric = ctx.metric == "roc_auc" and ctx.task_type == "binary"
         base = {"kind": "ensemble", "seed": seed}
+        # With many rows a stack can weigh more members: 120 beat 60 in every fold of playground-series-s6e12
+        # (+0.000067 AUC). On 9,000 rows it did not.
+        stack = {**base, "method": "stack", "top_k": 60 if ctx.n_train_rows <= SMALL_DATA_ROWS else 120}
         climb = {**base, "method": "hill_climb", "allow_negative": True, "top_k": 40}
         if ctx.task_type != "regression":
             climb["space"] = "logit"
         out = [Proposal(climb, f"A hill-climbed blend of diverse models, small negative weights allowed, beats the "
                                f"best single model ({best['cv_score']:.6f}) because their errors differ.",
                         "ensemble:hill_climb_signed"),
-               Proposal({**base, "method": "stack", "top_k": 60},
+               Proposal(stack,
                         "A regularized linear meta-model on the members' logits (fit in nested CV) uses many "
                         "correlated members at once and beats a sparse blend.", "stack:linear")]
         if ctx.outside and ctx.task_type == "binary":
-            out.append(Proposal({**base, "method": "stack", "top_k": 60, "outside": ctx.outside},
+            out.append(Proposal({**stack, "outside": ctx.outside},
                                 f"Other people's published predictions (set {ctx.outside}) make errors our own models "
                                 "do not, so a stack of both beats a stack of ours.", "stack:outside"))
         if rank_metric:
