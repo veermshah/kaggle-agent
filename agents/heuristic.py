@@ -310,7 +310,7 @@ class HeuristicAgent:
         rank_metric = ctx.metric == "roc_auc" and ctx.task_type == "binary"
         base = {"kind": "ensemble", "seed": seed}
         # With many rows a stack can weigh more members: 120 beat 60 in every fold of playground-series-s6e12
-        # (+0.000067 AUC). On 9,000 rows it did not.
+        # (+0.000067 AUC). On two small competitions one got better and one worse.
         stack = {**base, "method": "stack", "top_k": 60 if ctx.n_train_rows <= SMALL_DATA_ROWS else 120}
         climb = {**base, "method": "hill_climb", "allow_negative": True, "top_k": 40}
         if ctx.task_type != "regression":

@@ -127,7 +127,8 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
         experiments.append({
             "id": e["id"], "kind": e["kind"], "model": e["model_family"], "status": e["status"],
             "fingerprint": e["fingerprint"],
-            "arm": e["arm"], "parent_id": e["parent_id"], "hypothesis": e["hypothesis"], "features": e["spec"].get("features", []),
+            "arm": e["arm"], "parent_id": e["parent_id"], "hypothesis": e["hypothesis"],
+            "features": e["spec"].get("features", []),
             "feature_params": e["spec"].get("feature_params", {}),
             "target_transform": e["spec"].get("target_transform", "none"), "seed": e["spec"].get("seed"),
             "spec_params": e["spec"].get("params", {}), "params": e["params"],

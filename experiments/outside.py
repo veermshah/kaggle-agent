@@ -161,6 +161,7 @@ def list_sets(ws: Workspace) -> list[dict[str, Any]]:
     out, used = [], in_use(ws, ws.load_config())
     for path in sorted((ws.root / "outside" / "sets").glob("*/manifest.json")):
         m = json.loads(path.read_text(encoding="utf-8"))
-        out.append({"name": m["name"], "in_use": m["name"] == used, "members": len(m["members"]), "dropped": len(m["dropped"]),
+        out.append({"name": m["name"], "in_use": m["name"] == used, "members": len(m["members"]),
+                    "dropped": len(m["dropped"]),
                     "sources": sorted({x["source"] for x in m["members"]}), "best": m["members"][:3]})
     return out
