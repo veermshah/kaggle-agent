@@ -13,6 +13,7 @@ on, once properly and once with each of MISTAKES, and `judge` compares the losse
 
   python -m solvers.llm_id.bicluster check --reader DIR --base DIR --train train.csv
   python -m solvers.llm_id.bicluster read --reader DIR --base DIR --texts passages.parquet --out scores.npz   (our own readers too)
+  python -m solvers.llm_id.bicluster soup --reader FOLD0 FOLD1 ... --out DIR   (average our own adapters)
   python -m solvers.llm_id.bicluster continue --reader DIR --base DIR --pool pool.parquet --train train.csv --out DIR
 """
 import argparse
@@ -268,14 +269,38 @@ def continue_training(folder, base, pool, train, out, device, seconds, per_model
     return reader.train_stage(model, tokens, d.prompt_group.to_numpy(str), encode(d.model), cfg, 1, out, time.time() + seconds)
 
 
+def soup(folders, out):
+    """Average the trained tensors of several of our adapters. It needs runs that share a starting point, such as the folds after one
+    stage 1. Fold adapters saw most of train.csv, so only passages outside it can score the result."""
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    metas = [json.loads((Path(f) / "meta.json").read_text()) for f in folders]
+    for m in metas[1:]:
+        odd = [k for k in ("depths", "labels") if m[k] != metas[0][k]] + [k for k in ("base", "rank", "alpha", "layout") if m["config"][k] != metas[0]["config"][k]]
+        if odd:
+            raise ValueError(f"these adapters cannot be averaged, they differ in {odd}")
+    total = {}
+    for f in folders:
+        state = load_file(str(Path(f) / "adapter.safetensors"))
+        if total and set(state) != set(total):
+            raise ValueError(f"{f} holds other tensors than {folders[0]}")
+        for k, v in state.items():
+            total[k] = total.get(k, 0) + v.to(torch.float64) / len(folders)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    save_file({k: v.to(torch.float32).contiguous() for k, v in total.items()}, str(out / "adapter.safetensors"))
+    (out / "meta.json").write_text(json.dumps({**metas[0], "soup": [str(f) for f in folders]}, indent=1))
+
+
 def main(argv=None):
     import pandas as pd
     import torch
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["check", "read", "continue"])
-    p.add_argument("--reader", required=True)
-    p.add_argument("--base", required=True)
+    p.add_argument("cmd", choices=["check", "read", "continue", "soup"])
+    p.add_argument("--reader", required=True, nargs="+", help="one folder; several for soup")
+    p.add_argument("--base")
     p.add_argument("--train", help="train.csv, for check")
     p.add_argument("--texts", help="parquet with text and group columns, for read; rows with one group are read together")
     p.add_argument("--out")
@@ -291,6 +316,11 @@ def main(argv=None):
     p.add_argument("--max-seconds", type=float, default=float("inf"))
     p.add_argument("--prompts", type=int, default=40, help="training prompts used by check")
     a = p.parse_args(argv)
+    if a.cmd == "soup":
+        return soup(a.reader, a.out)
+    if len(a.reader) > 1 or not a.base:
+        p.error(f"{a.cmd} takes one --reader and needs --base")
+    a.reader = a.reader[0]
     if a.cmd == "continue":
         reader.stop_on_sigterm()
         done = continue_training(a.reader, a.base, pd.read_parquet(a.pool), pd.read_csv(a.train), a.out, a.device, a.max_seconds, a.per_model,

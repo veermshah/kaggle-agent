@@ -284,3 +284,22 @@ def test_gemma_is_read_out_of_its_multimodal_checkpoint(tmp_path):
     assert type(model.backbone).__name__ == "Gemma4TextModel"
     a, b = (reader.predict(m, tokens, GROUPS, cfg)[0] for m in (model, plain))
     assert np.allclose(a, b, atol=1e-5)
+
+
+def test_soup_averages_our_adapters_and_refuses_strangers(tmp_path):
+    from safetensors.torch import load_file, save_file
+    from solvers.llm_id.bicluster import main
+
+    config = {"base": "b", "rank": 4, "alpha": 8, "layout": "cluster", "lr": 1.0}
+    for i, value in enumerate((1.0, 2.0, 6.0)):
+        (tmp_path / f"f{i}").mkdir()
+        save_file({"plain.weight": torch.full((2, 3), value), "x.A": torch.eye(2) * value}, str(tmp_path / f"f{i}" / "adapter.safetensors"))
+        (tmp_path / f"f{i}" / "meta.json").write_text(json.dumps({"config": config, "labels": LABELS, "depths": [2, 3]}))
+    folders = [str(tmp_path / f"f{i}") for i in range(3)]
+    main(["soup", "--reader", *folders, "--out", str(tmp_path / "out")])
+    got = load_file(str(tmp_path / "out" / "adapter.safetensors"))
+    assert torch.allclose(got["plain.weight"], torch.full((2, 3), 3.0)) and torch.allclose(got["x.A"], torch.eye(2) * 3)
+    assert got["x.A"].dtype == torch.float32 and json.loads((tmp_path / "out" / "meta.json").read_text())["soup"] == folders
+    (tmp_path / "f2" / "meta.json").write_text(json.dumps({"config": {**config, "rank": 8}, "labels": LABELS, "depths": [2, 3]}))
+    with pytest.raises(ValueError, match="rank"):
+        main(["soup", "--reader", *folders, "--out", str(tmp_path / "out")])
