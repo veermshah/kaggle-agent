@@ -36,6 +36,7 @@ MAX_FILE_BYTES = 64 * 1024
 SMOKE_SECONDS = 60
 MAX_REFUSED = 10
 MAX_EDITOR_FAILURES = 3     # in a row: no login or no quota left, so more tries would not help
+MIN_PAIRS = 6               # six pairs that all point the same way happen by luck 3% of the time
 TEST_TASK_GENERATIONS = 5   # what an editor is told in an editor test, where there is no real countdown
 
 
@@ -141,7 +142,7 @@ def _same_code(a: Path, b: Path) -> bool:
     for tree in trees:
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
-            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and body and ast.get_docstring(node) is not None:
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
                 node.body = body[1:]
     return ast.dump(trees[0]) == ast.dump(trees[1])
 
@@ -196,7 +197,8 @@ def _judge(child: Path, parent: Path, parent_replays: list[dict[str, Any]], home
         return {"status": UNCHANGED, "reason": "The editor changed nothing."}
     if _same_code(child / "policy.py", parent / "policy.py"):
         # A new improve.md or memory.md is a real variant: it changes what the next editor does.
-        return {"status": OK, "reason": "Same policy as the parent, so its scores were copied.", "replays": parent_replays}
+        return {"status": OK, "replays": parent_replays,
+                "reason": "Same policy as the parent, so its scores were copied."}
     if problems := _module("policy").screen_policy(child / "policy.py"):
         return {"status": FAILED_SCREEN, "reason": "; ".join(map(str, problems))[:1500]}
     problem, refused = smoke_test(child)
@@ -215,7 +217,8 @@ def _judge(child: Path, parent: Path, parent_replays: list[dict[str, Any]], home
     if not all(math.isfinite(r["score"]) for r in replays):
         return {"status": FAILED_EVALUATION, "reason": "The benchmark returned a score that is not a number."}
     errors = sum(bool(r.get("error")) for r in replays)
-    return {"status": OK, "replays": replays, "refused": refused, "reason": f"{errors} of {len(replays)} tasks ended with an error." if errors else ""}
+    return {"status": OK, "replays": replays, "refused": refused,
+            "reason": f"{errors} of {len(replays)} tasks ended with an error." if errors else ""}
 
 
 def _score(replays: list[dict[str, Any]], split: str | None = None) -> float | None:
@@ -278,12 +281,12 @@ def _generation(archive: Archive, editor: Editor, left: int, home: Path, workers
     result = _judge(child, archive.path(parent["id"]), archive.replays(parent["id"]), home, workers)
     seconds = round(time.time() - started, 1)
     replays = result.get("replays") or []
-    new_id = archive.add(child, parent=parent["id"], editor=editor.name, status=result["status"], reason=result["reason"],
-                         replays=replays or None, seconds=seconds, tokens=info.get("tokens"), cost=info.get("cost"),
-                         refused=result.get("refused", ()))
-    return {**record, "id": new_id, "status": result["status"], "reason": result["reason"], "score": archive.get(new_id)["score"],
-            "parent_score": parent["score"], "search": _score(replays, "search"), "select": _score(replays, "select"),
-            "seconds": seconds, "cost": info.get("cost"), "summary": str(info.get("summary") or "")[:500]}
+    outcome = {"status": result["status"], "reason": result["reason"], "seconds": seconds, "cost": info.get("cost")}
+    new_id = archive.add(child, parent=parent["id"], editor=editor.name, replays=replays or None,
+                         tokens=info.get("tokens"), refused=result.get("refused", ()), **outcome)
+    return {**record, "id": new_id, **outcome, "score": archive.get(new_id)["score"], "parent_score": parent["score"],
+            "search": _score(replays, "search"), "select": _score(replays, "select"),
+            "summary": str(info.get("summary") or "")[:500]}
 
 
 def run(archive: Archive, editor: Editor, generations: int, home: Path, workers: int = 2, seed: int = 0, *,
@@ -304,7 +307,8 @@ def run(archive: Archive, editor: Editor, generations: int, home: Path, workers:
                 record = _generation(archive, editor, generations - len(done), home, workers, seed, budget)
                 done.append(_append(archive.root / "log.jsonl", record))
                 log.info("variant %s from %s: %s %s", record["id"], record["parent"], record["status"],
-                         "" if record.get("score") is None else f"{record['score']:.4f} (parent {record['parent_score']:.4f})")
+                         "" if record.get("score") is None else
+                         f"{record['score']:.4f} (parent {record['parent_score']:.4f})")
                 failures = failures + 1 if record["id"] is None else 0
                 if failures >= MAX_EDITOR_FAILURES:
                     reason = f"the editor failed {failures} times in a row: {record['reason']}"
@@ -336,7 +340,8 @@ def pick_parents(archive: Archive, count: int) -> list[int]:
     if count < 1 or not scored:
         raise LoopError("An editor test needs at least one scored parent")
     last = len(scored) - 1
-    return list(dict.fromkeys(scored[round(i * last / max(count - 1, 1)) if count > 1 else last]["id"] for i in range(count)))
+    places = [round(i * last / (count - 1)) for i in range(count)] if count > 1 else [last]
+    return [scored[i]["id"] for i in dict.fromkeys(places)]
 
 
 def editor_test(archive: Archive, a: int, b: int, parents: int | list[int], home: Path, workers: int = 2, *,
@@ -381,7 +386,11 @@ def editor_test(archive: Archive, a: int, b: int, parents: int | list[int], home
                     for p in pairs] for side in ("a", "b")}
     result = _module("bench").compare(sides["a"], sides["b"])
     low, high = result["low"], result["high"]
-    verdict = f"{a} is the better editor" if low > 0 else f"{b} is the better editor" if high < 0 else "no clear difference"
+    verdict = "no clear difference"
+    if len(pairs) < MIN_PAIRS:      # the bootstrap interval of one pair is a single point, which excludes 0 for free
+        verdict += f": {len(pairs)} pairs are too few, at least {MIN_PAIRS} are needed"
+    elif low > 0 or high < 0:
+        verdict = f"{a if low > 0 else b} is the better editor"
 
     def side_summary(side: str) -> dict[str, Any]:
         return {"mean_child": mean(p[side]["score"] for p in pairs),
@@ -456,7 +465,8 @@ def adopt(archive: Archive, variant_id: int, home: Path, workers: int = 2) -> di
                 _append(_adoption_log(archive), {"event": "install failed", "id": variant_id, "error": str(exc)[:500],
                                                  "difference": result})
                 raise
-        report = {"event": "adopted" if better else "refused", "id": variant_id, "against": current, "difference": result,
+        report = {"event": "adopted" if better else "refused", "id": variant_id, "against": current,
+                  "difference": result,
                   "mean_new": mean(r.score for r in new), "mean_current": mean(r.score for r in old),
                   "test_split_uses": uses}
         _append(_adoption_log(archive), report)
@@ -481,7 +491,8 @@ def overview(archive: Archive) -> dict[str, Any]:
     entries, running = archive.list(), PidLock(archive.root / "loop.lock").owner()
     weights = parent_weights(entries)
     total = sum(weights) or 1.0
-    return {"variants": [{**{k: e[k] for k in fields}, "parent_chance": round(w / total, 4)} for e, w in zip(entries, weights)],
+    return {"variants": [{**{k: e[k] for k in fields}, "parent_chance": round(w / total, 4)}
+                         for e, w in zip(entries, weights)],
             "live": _live(archive)[0] if entries else None, "test_split_uses": test_uses(archive),
             "running_pid": running if pid_alive(running) else None}
 

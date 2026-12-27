@@ -104,7 +104,8 @@ def fakes(home, monkeypatch):
             self.dropped = ["needs a rule decision: ['external_data']"] if "GREEDY" in self.source else []
             return [] if "ONLYBAD" in self.source else HeuristicAgent().propose(ctx, n)
     policy.PolicyProcess, policy.START_POLICY = PolicyProcess, START_POLICY
-    policy.screen_policy = lambda path: ["line 1: import of 'os' not allowed"] if "import os" in path.read_text() else []
+    problem = "line 1: import of 'os' not allowed"
+    policy.screen_policy = lambda path: [problem] if "import os" in path.read_text() else []
     live = home / "workspaces" / "evolution" / "live"
     policy.installs, policy.live_dir = [], lambda: live
     policy.digest = lambda folder: json.dumps(arc.file_hashes(folder))
@@ -117,7 +118,8 @@ def fakes(home, monkeypatch):
 
     def rollback():
         policy.installs.pop()
-        install(home / "workspaces" / "evolution" / "variants" / str(policy.installs[-1]), {"id": policy.installs.pop()})
+        previous = policy.installs.pop()
+        install(home / "workspaces" / "evolution" / "variants" / str(previous), {"id": previous})
         return {"id": policy.installs[-1]}
     policy.rollback = rollback
     for m in (tasks, bench, policy):
@@ -278,7 +280,8 @@ def test_failed_children_are_kept_with_a_reason_and_never_become_parents(archive
                     None, policy_text(0.1))
     loop.run(archive, script, 5, home / "bench")
     entries = archive.list()
-    assert [e["status"] for e in entries] == ["ok", "failed screen", "failed smoke test", "failed screen", "unchanged", "ok"]
+    assert [e["status"] for e in entries] == ["ok", "failed screen", "failed smoke test", "failed screen", "unchanged",
+                                              "ok"]
     assert "'os'" in entries[1]["reason"] and "baselines done" in entries[2]["reason"]
     assert "list index out of range" in entries[2]["reason"] and "limit" in entries[3]["reason"]
     assert parent_weights(entries)[1:5] == [0.0] * 4 and {e["parent"] for e in entries[1:]} == {0}
@@ -288,7 +291,7 @@ def test_failed_children_are_kept_with_a_reason_and_never_become_parents(archive
 def test_same_behaviour_is_not_scored_again(archive, fakes, home):
     def reword(child):
         text = (child / "policy.py").read_text(encoding="utf-8")
-        (child / "policy.py").write_text('"""Other words."""\n' + text.split('"""')[-1] + "\n# a comment\n", encoding="utf-8")
+        (child / "policy.py").write_text(f'"""Other words."""\n{text}\n# a comment\n', encoding="utf-8")
         (child / "improve.md").write_text("A better procedure", encoding="utf-8")
     loop.run(archive, Script(reword), 1, home / "bench")
     assert len(fakes.bench.calls) == 1
@@ -368,15 +371,16 @@ def test_feedback_shows_search_in_full_and_hides_the_rest(archive, fakes, home, 
     for task in SELECT + TEST:
         assert task not in everything
         for variant in (0, 1, 3):
-            for r in [*archive.replays(variant), {"task": task, "score": BASE[task]}, {"task": task, "score": BASE[task] + 0.05}]:
+            known = [{"task": task, "score": BASE[task] + bonus} for bonus in (0, 0.05, 0.09)]
+            for r in [*archive.replays(variant), *known]:
                 if r["task"] == task:
                     assert f"{r['score']:.4f}" not in everything and str(r["score"]) not in everything
     first = [json.loads(x) for x in files["experiments/wide.jsonl"].splitlines()]
     assert first[0]["score"] == pytest.approx(0.46) and first[1]["arm"] == "baseline:wide"
     assert "| wide | 0.4100 | 0.4600 | +0.0500 |" in files["history.md"] and "+    BONUS = 0.05" in files["history.md"]
     assert "'os' not allowed" in files["failures.md"] and "`wide`: ran out of ideas" in files["failures.md"]
-    select = archive.get(1)["scores"]["select"]
-    assert f"| 1 | 0 | 1 | script | ok | {archive.get(1)['scores']['search']:.4f} | {select:.4f} |" in files["archive.md"]
+    scores = archive.get(1)["scores"]
+    assert f"| 1 | 0 | 1 | script | ok | {scores['search']:.4f} | {scores['select']:.4f} |" in files["archive.md"]
 
 
 # Random editor
@@ -417,8 +421,8 @@ def test_random_editor_writes_valid_policies_that_behave_differently(start, tmp_
 
 def test_random_changes_build_on_each_other_and_on_other_editors(start, tmp_path):
     parent = start
-    (parent / "policy.py").write_text(policy_text(0.3, "    PRIORS = {**HeuristicAgent.PRIORS, 'te': 0.123}\n"), encoding="utf-8")
-    text = ""
+    text = policy_text(0.3, "    PRIORS = {**HeuristicAgent.PRIORS, 'te': 0.123}\n")
+    (parent / "policy.py").write_text(text, encoding="utf-8")
     for seed in range(8):
         parent, _ = _random_child(tmp_path, seed, parent)
         text = (parent / "policy.py").read_text(encoding="utf-8")
@@ -430,7 +434,8 @@ def test_random_changes_build_on_each_other_and_on_other_editors(start, tmp_path
 
 def test_heuristic_defaults_are_the_module_constants():
     from agents import heuristic as h
-    assert (HeuristicAgent.PRIORS, HeuristicAgent.EXPLORATORY, HeuristicAgent.NEVER_PARKED) == (h.PRIORS, h.EXPLORATORY, h.NEVER_PARKED)
+    for name in ("PRIORS", "EXPLORATORY", "NEVER_PARKED"):
+        assert getattr(HeuristicAgent, name) == getattr(h, name)
     assert HeuristicAgent.EXPLORATION_WEIGHT is None and HeuristicAgent.ARM_PATIENCE is None
 
 
@@ -486,7 +491,8 @@ def test_claude_session_keeps_only_the_three_files(session):
     assert info["summary"] == "Hypothesis: x"
     assert sorted(p.name for p in session.child.iterdir()) == sorted(arc.FILES)
     assert info["changed"] == ["policy.py"] and info["discarded"] == [".claude", "extra.py"]
-    assert (session.child / "memory.md").read_bytes() == (arc.START / "memory.md").read_bytes()     # deleted, so put back
+    # It was deleted, so it is put back.
+    assert (session.child / "memory.md").read_bytes() == (arc.START / "memory.md").read_bytes()
 
 
 def test_claude_session_time_limit_and_login_failure(session):
@@ -522,7 +528,8 @@ def _guided(gain_by_guide):
     def step(child):
         guide = (child / "improve.md").read_text(encoding="utf-8")
         count[guide] = count.get(guide, 0) + 1
-        (child / "policy.py").write_text(policy_text(gain_by_guide[guide] + 0.01 * (count[guide] % 3)), encoding="utf-8")
+        text = policy_text(gain_by_guide[guide] + 0.01 * (count[guide] % 3))
+        (child / "policy.py").write_text(text, encoding="utf-8")
     return step
 
 
@@ -541,16 +548,21 @@ def test_editor_test_compares_children_of_the_same_parents(archive, fakes, home)
     assert out["side_a"]["mean_gain"] > out["side_b"]["mean_gain"]
     assert editor.guides.count("good") == editor.guides.count("bad") == 6
     assert snapshot_tree(archive.variants) == before        # its children never join the archive
-    same = loop.editor_test(archive, 1, 2, [0], home / "bench", editor=Script(_guided({"good": 0.1, "bad": 0.1})), children=3)
+    few = loop.editor_test(archive, 1, 2, [0], home / "bench", children=5,
+                           editor=Script(_guided({"good": 0.3, "bad": 0.1})))
+    assert few["difference"]["low"] > 0 and "5 pairs are too few" in few["verdict"]
+    same = loop.editor_test(archive, 1, 2, [0], home / "bench", children=6,
+                            editor=Script(_guided({"good": 0.1, "bad": 0.1})))
     assert same["verdict"] == "no clear difference"
-    broken = loop.editor_test(archive, 1, 2, [0], home / "bench", editor=Script("import os\n" + policy_text()), children=2)
-    assert broken["side_a"] == {"mean_child": pytest.approx(archive.get(0)["score"]), "mean_gain": 0.0, "failed": 2}
+    broken = loop.editor_test(archive, 1, 2, [0], home / "bench", children=6,
+                              editor=Script("import os\n" + policy_text()))
+    assert broken["side_a"] == {"mean_child": pytest.approx(archive.get(0)["score"]), "mean_gain": 0.0, "failed": 6}
     assert broken["verdict"] == "no clear difference"
     # The editor gives up during the second pair: the first one still counts, half a pair does not.
     good = policy_text(0.2)
     cut = loop.editor_test(archive, 1, 2, [0], home / "bench", children=4,
                            editor=Script(good, good, good, EditorError("limit reached")))
-    assert cut["pairs"] == 1 and "limit reached" in cut["stopped"] and cut["verdict"] == "no clear difference"
+    assert cut["pairs"] == 1 and "limit reached" in cut["stopped"] and "too few" in cut["verdict"]
 
 
 # Adoption
@@ -607,22 +619,24 @@ def test_cli(fakes, home):
     assert code == 0 and {t["split"] for t in out["result"]["tasks"]} == {"search", "select"}
     code, out = main.run(["evolve", "adopt"])
     assert code == 1 and "--id" in out["error"]
-    code, out = main.run(["evolve", "editor-test", "--a", "0", "--b", "1", "--parents", "1", "--children", "2", "--editor", "random"])
+    code, out = main.run(["evolve", "editor-test", "--a", "0", "--b", "1", "--parents", "1", "--children", "2",
+                          "--editor", "random"])
     assert code == 0 and out["result"]["pairs"] == 2, out
     json.dumps(out, default=str)
     assert main.run(["evolve", "stop"])[1]["result"]["running"] is False
 
 
 def test_policies_that_cannot_start_and_refused_proposals_reach_the_editor(archive, home, tmp_path):
-    steps = Script(policy_text(0, "    NOSTART = 1\n"), policy_text(0, "    GREEDY = ONLYBAD = 1\n"), "import os\n" + policy_text(),
-                   policy_text(0.1, "    GREEDY = 1\n"))
+    steps = Script(policy_text(0, "    NOSTART = 1\n"), policy_text(0, "    GREEDY = ONLYBAD = 1\n"),
+                   "import os\n" + policy_text(), policy_text(0.1, "    GREEDY = 1\n"))
     out = loop.run(archive, steps, 4, home / "bench")
     assert out["stopped"] == "all generations done"
-    assert [e["status"] for e in archive.list()[1:]] == ["failed smoke test", "failed smoke test", "failed screen", "ok"]
+    assert [e["status"] for e in archive.list()[1:]] == [arc.FAILED_SMOKE, arc.FAILED_SMOKE, arc.FAILED_SCREEN, "ok"]
     assert "process ended" in archive.get(1)["reason"] and "needs a rule decision" in archive.get(2)["reason"]
     assert any("needs a rule decision" in text for text in archive.get(4)["refused"])
     text = (write_feedback(archive, 4, tmp_path / "feedback") / "failures.md").read_text(encoding="utf-8")
-    assert "Proposals of variant 4 itself that were refused" in text and "nothing run yet: needs a rule decision" in text
+    assert "Proposals of variant 4 itself that were refused" in text
+    assert "nothing run yet: needs a rule decision" in text
     assert "line 1: import of 'os' not allowed" in text and "name 'x' is not defined" in text
 
 

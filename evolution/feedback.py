@@ -106,7 +106,8 @@ def write_feedback(archive: Archive, parent_id: int, out: Path) -> Path:
         head = {k: r.get(k) for k in ("task", "score", "checkpoints", "error")}
         head |= {k: v for k, v in (r.get("info") or {}).items() if k in ("metric", "direction", "budget", "seconds")}
         name = "".join(c if c.isalnum() or c in "-_." else "_" for c in task)
-        texts[f"experiments/{name}.jsonl"] = "\n".join(json.dumps(x, default=str) for x in (head, *r["experiments"])) + "\n"
+        lines = [json.dumps(x, default=str) for x in (head, *r["experiments"])]
+        texts[f"experiments/{name}.jsonl"] = "\n".join(lines) + "\n"
     for name, text in texts.items():
         (out / name).write_text(text, encoding="utf-8", newline="\n")
     return out

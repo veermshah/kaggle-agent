@@ -28,9 +28,11 @@ SOURCES = ("agents/heuristic.py", "agents/base.py", "experiments/features.py", "
 TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 DENIED_TOOLS = ("Bash", "PowerShell", "WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit", "mcp__*")
 LOGIN_ENV = re.compile(r"^(ANTHROPIC_|CLAUDE)", re.I)       # how the claude CLI logs in
-CLOUD_ENV = {"CLAUDE_CODE_USE_BEDROCK": "AWS_", "CLAUDE_CODE_USE_VERTEX": "GOOGLE_", "CLAUDE_CODE_USE_FOUNDRY": "AZURE_"}
+CLOUD_ENV = {"CLAUDE_CODE_USE_BEDROCK": "AWS_", "CLAUDE_CODE_USE_VERTEX": "GOOGLE_",
+             "CLAUDE_CODE_USE_FOUNDRY": "AZURE_"}
 
-FRAME = """You improve the research strategy of an autonomous Kaggle agent. The current directory holds one version of it:
+FRAME = """You improve the research strategy of an autonomous Kaggle agent. The current directory holds one
+version of it:
 
 - `policy.py`: `class Policy(HeuristicAgent)`. `propose(ctx, n)` looks at the competition and at all results so far and
   returns the next n experiments as `Proposal(spec, hypothesis, arm)`.
@@ -155,7 +157,8 @@ class ClaudeEditor:
     def prompt(self, child_dir: Path, feedback_dir: Path, generations_left: int) -> str:
         feedback = feedback_dir.resolve()
         return FRAME.format(feedback=feedback.as_posix(), sources=(feedback / "source").as_posix(),
-                            left=generations_left, imports=allowed_imports(), improve=(child_dir / "improve.md").read_text(encoding="utf-8"))
+                            left=generations_left, imports=allowed_imports(),
+                            improve=(child_dir / "improve.md").read_text(encoding="utf-8"))
 
     def edit(self, child_dir: Path, feedback_dir: Path, generations_left: int) -> dict[str, Any]:
         for source in SOURCES:
@@ -170,8 +173,9 @@ class ClaudeEditor:
         try:
             reply = json.loads(stdout)
             usage = reply.get("usage") or {}
+            tokens = {k: v for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)}
             info = {"summary": str(reply.get("result") or "")[-2000:], "cost": reply.get("total_cost_usd"),
-                    "tokens": {k: int(v) for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)} or None}
+                    "tokens": tokens or None}
             if status == "ok" and reply.get("is_error"):
                 status = f"error: {reply.get('subtype') or 'unknown'}"
         except (ValueError, AttributeError):
@@ -207,10 +211,12 @@ ORDER = ("_neighbour", "_subset", "_retune", "_bigger_bag")
 def _exp(i: int, model: str, cv: float, arm: str, kind: str = "train", **extra: Any) -> dict[str, Any]:
     return {"id": i, "kind": kind, "model": model, "status": "succeeded", "fingerprint": f"probe{i}", "arm": arm,
             "parent_id": None, "hypothesis": "h", "features": [], "feature_params": {}, "target_transform": "none",
-            "seed": 42, "spec_params": {}, "params": {"learning_rate": 0.05, "num_leaves": 31} if model == "lgbm" else {},
+            "seed": 42, "spec_params": {},
+            "params": {"learning_rate": 0.05, "num_leaves": 31} if model == "lgbm" else {},
             "members": None, "method": None, "calibrate": None, "n_seeds": 1, "use_original": False, "cv_score": cv,
-            "cv_std": 0.01, "train_seconds": 20.0 + 10 * i, "improved": False, "best_before": None, "proposed_by": "probe",
-            "error": None, "top_features": ["num_0", "num_1", "cat_a"], "finished_at": f"2026-01-01T00:{i:02d}:00",
+            "cv_std": 0.01, "train_seconds": 20.0 + 10 * i, "improved": False, "best_before": None,
+            "proposed_by": "probe", "error": None, "top_features": ["num_0", "num_1", "cat_a"],
+            "finished_at": f"2026-01-01T00:{i:02d}:00",
             **extra}
 
 
@@ -230,12 +236,14 @@ def probe_contexts() -> dict[str, ResearchContext]:
         return ResearchContext(**{**dict(
             competition="probe", task_type="binary", metric="roc_auc", direction="maximize", n_train_rows=4000,
             n_features=8, column_types={"numeric": 5, "categorical": 3}, has_datetime=False, has_text=False,
-            target_stats={}, validation={"strategy": "stratified", "n_splits": 5, "holdout_fraction": 0.0, "version": 1},
+            target_stats={},
+            validation={"strategy": "stratified", "n_splits": 5, "holdout_fraction": 0.0, "version": 1},
             experiments=experiments, best=done[0] if done else None, best_by_family=by_family, queued=0, running=0,
             loop=loop, cardinality={"num_0": 700, "num_1": 40, "cat_a": 5, "cat_b": 12}), **fields})
 
     baselines = [_exp(i, m, cv, f"baseline:{m}", improved=i == 1) for i, (m, cv) in enumerate(
-        [("lgbm", 0.86), ("xgb", 0.855), ("catboost", 0.862), ("linear", 0.80), ("extratrees", 0.84), ("rf", 0.845)], 1)]
+        [("lgbm", 0.86), ("xgb", 0.855), ("catboost", 0.862), ("linear", 0.80), ("extratrees", 0.84),
+         ("rf", 0.845)], 1)]
     failed = _exp(7, "catboost", 0.0, "tune:catboost", "tune", status="failed", cv_score=None, error="out of memory")
     later = [*baselines, failed, _exp(8, "catboost", 0.864, "tune:catboost", "tune", improved=True),
              _exp(9, "catboost", 0.863, "features:catboost:row_stats", features=["row_stats"]),
