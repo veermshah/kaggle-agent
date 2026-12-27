@@ -303,6 +303,24 @@ and strip secret-looking environment variables (and skip `.env`):
 For fully unrestricted Python, run the whole system inside a container or WSL distro that has no
 credentials mounted.
 
+## Self-improvement
+
+The agent can evolve its own research strategy on a local benchmark (no Kaggle data, no submissions). An archive keeps
+every version; each generation picks a parent, lets an editor write a child, and scores it.
+
+```powershell
+python main.py evolve init                                          # score the built-in strategy
+python main.py evolve run --editor random --generations 20          # baseline: random changes, no LLM
+python main.py evolve run --editor claude --generations 10 --max-cost 20 --max-hours 8
+python main.py evolve list                                          # also: show --id N, stop
+python main.py evolve editor-test --a 7 --b 0 --editor claude       # did it get better at improving itself?
+python main.py evolve adopt --id 7                                  # only with a clear win on unseen tasks; rollback undoes it
+```
+
+A version never goes live by itself, and headless sessions cannot run these commands. The Claude editor has no shell and
+no network, and can write only the three files of the new version. A run continues where the last one stopped. Design,
+limits and what stays fixed: [docs/self-improvement.md](docs/self-improvement.md).
+
 ## Live status for the public site
 
 `python main.py publish` keeps a public website up to date with what the agent is doing: scores, models tried,
@@ -451,6 +469,7 @@ agents/                research context, heuristic strategist, command/Claude ag
 submissions/           builder/validator, manager (approval, budget, dedupe, scoring), autosubmit pacing policy,
                        notebooks for code competitions, verified solver results
 tracking/              SQLite store, Markdown report
+evolution/             self-improvement of the strategy: benchmark, archive, editors, loop (docs/self-improvement.md)
 publishing/            live snapshot for the public site (docs/live-snapshot.md) and the loop that posts it
 dashboard/             Streamlit app
 tests/                 pytest suite (mock data + mocked Kaggle API; no credentials)

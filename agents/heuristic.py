@@ -55,6 +55,14 @@ def _park_key(arm: str | None) -> str:
 
 class HeuristicAgent:
     name = "heuristic"
+    # What a subclass (evolution/) can change without copying a method.
+    PRIORS = PRIORS
+    EXPLORATORY = EXPLORATORY
+    NEVER_PARKED = NEVER_PARKED
+    COST_WEIGHT = 0.1                           # penalty per log-minute of expected compute
+    EXPLORATION_WEIGHT: float | None = None     # None: the competition's loop settings decide
+    ARM_PATIENCE: int | None = None
+    REFINEMENTS = ("_neighbour", "_subset", "_retune", "_neighbour", "_bigger_bag")     # methods, taken in turn
 
     def __init__(self, numeric_columns: list[str] | None = None, has_categorical: bool = True):
         self.numeric_columns = numeric_columns or []
@@ -84,7 +92,7 @@ class HeuristicAgent:
                 if e["improved"]:
                     break
                 trailing += 1
-            if key.split(":")[0] in NEVER_PARKED:
+            if key.split(":")[0] in self.NEVER_PARKED:
                 continue
             if trailing >= patience and (runs[-1]["finished_at"] or "") >= last_best_change:
                 parked.add(key)
@@ -390,7 +398,7 @@ class HeuristicAgent:
         leaders = sorted((e for e in ctx.best_by_family.values() if e["model"] not in GENERATIVE_FAMILIES),
                          key=lambda e: e["cv_score"], reverse=ctx.metric_obj.greater_is_better)[:3]
         done = sum(_arm_type(e["arm"]) == "refine" for e in ctx.experiments)
-        makers = (self._neighbour, self._subset, self._retune, self._neighbour, self._bigger_bag)
+        makers = [getattr(self, name) for name in self.REFINEMENTS]
         out: list[Proposal] = []
         for i in range(done, done + 10 * n):
             # Two turns for the best family, one for each of the others.
@@ -498,14 +506,14 @@ class HeuristicAgent:
 
     # Scoring
     def propose(self, ctx: ResearchContext, n: int) -> list[Proposal]:
-        patience = int(ctx.loop["arm_patience"])
-        c = float(ctx.loop["exploration_weight"])
+        patience = int(ctx.loop["arm_patience"] if self.ARM_PATIENCE is None else self.ARM_PATIENCE)
+        c = float(ctx.loop["exploration_weight"] if self.EXPLORATION_WEIGHT is None else self.EXPLORATION_WEIGHT)
         stats = self._stats(ctx)
         parked = self._parked(ctx, patience)
         existing = {e.get("fingerprint") for e in ctx.experiments if e["status"] != "cancelled"}
         total_runs = sum(s["runs"] for s in stats.values())
         explore_cap = float(ctx.loop.get("exploration_budget", 0.35)) * float(ctx.loop["max_experiments"])
-        explored = sum(stats[t]["runs"] for t in EXPLORATORY if t != "baseline")
+        explored = sum(stats[t]["runs"] for t in self.EXPLORATORY if t != "baseline")
 
         scored = []
         seen = set()
@@ -513,7 +521,7 @@ class HeuristicAgent:
             atype = _arm_type(prop.arm)
             if _park_key(prop.arm) in parked:
                 continue
-            if atype in EXPLORATORY - {"baseline"} and explored >= explore_cap:
+            if atype in self.EXPLORATORY - {"baseline"} and explored >= explore_cap:
                 continue
             try:
                 spec = normalize_spec(prop.spec, ctx.task_type)
@@ -526,8 +534,8 @@ class HeuristicAgent:
             s = stats.get(atype, {"runs": 0, "improved": 0})
             success = (s["improved"] + 1) / (s["runs"] + 2)
             bonus = c * math.sqrt(math.log(total_runs + 2) / (s["runs"] + 1))
-            cost = 0.1 * math.log1p(est_seconds / 60.0)
-            prop.priority = round(PRIORS.get(atype, 0.3) + success + bonus - cost, 4)
+            cost = self.COST_WEIGHT * math.log1p(est_seconds / 60.0)
+            prop.priority = round(self.PRIORS.get(atype, 0.3) + success + bonus - cost, 4)
             scored.append(prop)
         scored.sort(key=lambda p: -p.priority)
         if len(scored) < n:
