@@ -277,9 +277,9 @@ def test_evaluate_survives_dead_and_hung_processes(tmp_path, fakes, monkeypatch)
     todo = [t for t in tasks.tasks("search", (0, 1)) if t.name == "sparse-linear"]
     out = evaluate(tmp_path / "good", todo, tmp_path / "bench", 2, policy=fakes)
     assert [(r.task, r.seed, r.error) for r in out] == [("sparse-linear", 0, None), ("sparse-linear", 1, None)]
-    assert all(r.score > 0 for r in out)
+    assert all(r.experiments[0]["status"] == "succeeded" and len(r.checkpoints) == 3 for r in out)
     assert "exit code 3" in evaluate(tmp_path / "die", todo[:1], tmp_path / "bench", 1, policy=fakes)[0].error
-    monkeypatch.setattr(bench, "WALL_LIMIT", (8.0, 0.0))
+    monkeypatch.setattr(bench, "WALL_LIMIT", (3.0, 0.0))
     assert "wall-clock" in evaluate(tmp_path / "hang", todo[:1], tmp_path / "bench", 1, policy=fakes)[0].error
 
 

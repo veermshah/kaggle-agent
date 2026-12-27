@@ -521,6 +521,7 @@ def _parallel(calls: list[tuple[Callable, tuple, float]], workers: int) -> list[
                     results[number] = conn.recv()
                     idle.append((conn, proc))
                 except (EOFError, OSError):
+                    proc.join(5)        # the pipe closes a moment before the exit code is known
                     results[number] = _Lost(f"the process ended with exit code {proc.exitcode}")
             for conn, (proc, number, deadline) in list(busy.items()):
                 if time.time() > deadline:
