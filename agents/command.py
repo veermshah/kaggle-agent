@@ -133,4 +133,9 @@ def make_agent(ws, agent_cfg: dict[str, Any] | None = None):
         from agents.anthropic_agent import AnthropicAgent
         return CompositeAgent(AnthropicAgent(agent_cfg.get("model", "claude-opus-5-5"),
                                              agent_cfg.get("effort", "high")), heuristic)
+    if agent_cfg.get("type") == "evolved":
+        from evolution.policy import EvolvedAgent
+        return CompositeAgent(EvolvedAgent(timeout=agent_cfg.get("timeout", 60),
+                                           numeric_columns=heuristic.numeric_columns,
+                                           has_categorical=heuristic.has_categorical), heuristic)
     return heuristic
