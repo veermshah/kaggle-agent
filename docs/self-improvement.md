@@ -104,3 +104,17 @@ the built-in heuristic. A competition uses the adopted policy with `agent: {type
 
 State lives in `workspaces/evolution/` (git-ignored). Benchmark competitions use their own `KAGGLE_AGENT_HOME` below
 it, so they never touch the real tracker.
+
+## Interface changes made while building
+
+- `PolicyProcess(variant_dir, timeout=60, *, numeric_columns=None, has_categorical=True, expected=None)`. The context
+  holds no column lists, so callers pass them from the workspace config; without them a replayed policy differs from the
+  live one. The child starts in the constructor, so `PolicyError` can come from there. `.dropped` says why proposals from
+  the last call were refused, and the editor sees it.
+- `install(variant_dir, info=None)` returns the pin and stores `info` in `live.json`. The previous variant stays in
+  `live.previous/`; a second `rollback()` undoes the first. It does not check the caller: the commands refuse headless
+  agents.
+- `START_POLICY` in `evolution/policy.py` is variant 0's `policy.py`.
+- A policy never sees published predictions (`ctx.outside` is None for it). Only the fallback heuristic proposes those.
+- The screen and the child process are defence in depth, not a sandbox: a bug in CPython, numpy or pandas could get past
+  them. Adoption therefore stays a person's decision, after reading the diff.
