@@ -444,7 +444,7 @@ def _expert_run(task: Task, home: Path) -> dict[str, Any]:
         spec = run.tracker.get_experiment(best)["spec"]
         out.update(metric=run.metric.name, data=[float(f"{v:.6g}") for v in bench_tasks.summary(task)],
                    low=round(low, 6), high=round(high, 6),
-                   gap_in_noise=round(abs(high - low) / float(np.std(gaps)), 1), seconds=round(run.clock, 1),
+                   gap_in_noise=round(abs(high - low) / float(np.std(gaps)), 1),
                    best={k: spec[k] for k in ("model", "method", "features") if spec.get(k)})
         if not run.metric.better(high, low):
             raise RuntimeError(f"the expert list does not beat a default LightGBM on {task.name}:{task.seed}")

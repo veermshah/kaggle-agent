@@ -2,9 +2,9 @@
 
 Measured times depend on what else the machine is doing, so a new idea tried on a busy afternoon would look slower than
 an old one from the cache. Here every fit is charged for the trees it grew, their size and the rows it read. The
-coefficients were fitted once to the user CPU time of 3,468 single-thread fits on the benchmark's own tasks: the median
-fit is charged what it took, four in five between 0.7 and 1.5 times that (CatBoost up to 2.1). The same experiment
-costs the same on every machine, at any load.
+coefficients were fitted once to the user CPU time of about 3,500 single-thread fits on the benchmark's own tasks: the
+median fit is charged what it took, and four in five between 0.7 and 1.8 times that. The same experiment costs the same
+on every machine, at any load.
 """
 from __future__ import annotations
 
@@ -13,23 +13,34 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pandas as pd
+
 from models.tabular import EARLY_STOP, FAMILIES
 
 ONE_HOT = 255
-# Seconds per unit of work: a fit, a tree, 1e6 cells scanned, 1000 leaves, 1000 leaves x columns, 1e6 predictions.
+MAX_BINS = 254
+# Seconds per unit of work: a fit, a tree, 1e6 cells scanned, 1000 leaves, 1000 leaves x columns weighted by how full
+# their histograms are, 1e6 rows sent through all trees.
 RATES: dict[str, dict[str, float]] = {
-    "lgbm": {"fit": 0.0796, "cells": 0.00487, "pred": 0.0169},
-    "xgb": {"fit": 0.118, "cells": 0.0084, "pred": 0.00308},
-    "catboost": {"fit": 0.389, "cells": 0.000746, "leafcols": 0.00207, "pred": 0.00683},
+    "lgbm": {"fit": 0.0354, "cells": 0.00191, "bins": 0.00076, "pred": 0.019},
+    "xgb": {"fit": 0.101, "cells": 0.00872, "pred": 0.00402},
+    "catboost": {"fit": 0.118, "cells": 0.0045, "bins": 0.00412, "pred": 0.00238},
     "linear": {"fit": 0.0565, "cells": 0.397},
     "extratrees": {"fit": 0.11, "tree": 0.000155, "cells": 0.0126, "leaves": 0.000684, "pred": 0.00255},
     "rf": {"fit": 0.153, "tree": 0.000384, "cells": 0.0143, "leaves": 0.000105, "pred": 0.0122},
-    "glmboost": {"fit": 0.0681, "tree": 0.000268, "cells": 0.00208, "leafcols": 0.00392, "pred": 0.00717},
+    "glmboost": {"fit": 0.079, "cells": 0.0289, "bins": 0.00911, "pred": 0.00555},
 }
 PER_EXPERIMENT, PER_RECIPE, PER_MEMBER = 0.3, 0.1, 0.02     # reading data, building features, blending
 
 
-def work(name: str, params: dict[str, Any], rows: int, cols: int, best: int | None, classes: int) -> dict[str, float]:
+def fullness(X: Any) -> float:
+    """Share of the histogram bins that hold any rows. Columns with few different values are much cheaper to split."""
+    X = pd.DataFrame(X)
+    return float(X.nunique().clip(upper=MAX_BINS).mean()) / min(MAX_BINS, len(X))
+
+
+def work(name: str, params: dict[str, Any], rows: int, cols: int, best: int | None, classes: int,
+         full: float = 1.0) -> dict[str, float]:
     """The units one fit is charged for, and `pred`: units per million predicted rows."""
     if name in ("rf", "extratrees"):
         share = params.get("max_features") or 1.0
@@ -52,7 +63,7 @@ def work(name: str, params: dict[str, Any], rows: int, cols: int, best: int | No
         leaves = min(params["num_leaves"], max(2.0, rows / max(1, params.get("min_child_samples", 20))))
         depth = math.log2(leaves) / 2       # a sibling's histogram is a subtraction: half the rows are read per level
     return {"fit": 1, "tree": trees, "cells": trees * rows * cols * share * depth / 1e6, "leaves": trees * leaves / 1e3,
-            "leafcols": trees * leaves * cols * share / 1e3, "pred": used * k * math.log2(leaves)}
+            "bins": trees * leaves * cols * share * full / 1e3, "pred": used * k * math.log2(leaves)}
 
 
 class Meter:
@@ -75,7 +86,8 @@ def metered() -> Iterator[Meter]:
 
         def charged_fit(X_tr, y_tr, X_va, y_va, params, task, n_classes, *rest):
             result = fit(X_tr, y_tr, X_va, y_va, params, task, n_classes, *rest)
-            last.update(work(name, params, len(X_tr), X_tr.shape[1], result.best_iteration, n_classes))
+            full = fullness(X_tr) if "bins" in rates else 1.0
+            last.update(work(name, params, len(X_tr), X_tr.shape[1], result.best_iteration, n_classes, full))
             meter.seconds += sum(rates.get(unit, 0.0) * amount for unit, amount in last.items() if unit != "pred")
             return result
 

@@ -188,6 +188,7 @@ def test_every_rate_belongs_to_a_unit_of_work():
     for name, rates in cost.RATES.items():
         units = cost.work(name, params.get(name, {"num_leaves": 31, "n_estimators": 10}), 1000, 10, 5, 2)
         assert set(rates) <= set(units) and all(np.isfinite(v) and v >= 0 for v in units.values())
+    assert cost.fullness(np.arange(300).reshape(100, 3)) == 1 and cost.fullness(np.ones((100, 3))) == 0.01
     fits = {n: (f.fit, f.predict, f.defaults) for n, f in FAMILIES.items()}
     with pytest.raises(RuntimeError), cost.metered():
         assert FAMILIES["catboost"].defaults("binary")["one_hot_max_size"] == cost.ONE_HOT

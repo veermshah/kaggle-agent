@@ -42,7 +42,7 @@ class Task:
     name: str
     split: str
     seed: int = 0
-    budget_seconds: float = 90.0
+    budget_seconds: float = 75.0
 
 
 # Generators: rng, rows -> features and target. All rows of a task come from one call, train first.
@@ -228,7 +228,7 @@ class Recipe:
     n_train: int
     make: Callable[[np.random.Generator, int], Data]
     n_test: int = N_TEST
-    budget: float = 90.0
+    budget: float = 75.0
 
 
 RECIPES: dict[str, Recipe] = {
