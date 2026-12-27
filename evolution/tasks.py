@@ -129,7 +129,7 @@ def _centres(rng: np.random.Generator, n: int) -> Data:
     models that average many different trees."""
     x, centres = rng.normal(size=(n, 9)), rng.normal(0, 1, (8, 5))
     near = np.exp(-((x[:, None, :5] - centres[None]) ** 2).sum(axis=2) / 4)
-    return _frame(x), np.round(near @ rng.choice([-1, 1], 8) * 12 + x[:, 5] + rng.normal(0, 0.7, n), 4)
+    return _frame(x), np.round(near @ rng.choice([-1, 1], 8) * 12 + x[:, 5] + rng.normal(0, 1.2, n), 4)
 
 
 def _exact_values(rng: np.random.Generator, n: int) -> Data:
@@ -239,7 +239,7 @@ RECIPES: dict[str, Recipe] = {
     "pair-effects": Recipe("select", "logloss", 4000, _pair_effects),
     "skewed-target": Recipe("select", "mae", 2500, _skewed),
     "irrelevant-columns": Recipe("select", "roc_auc", 1500, _irrelevant),
-    "centres": Recipe("select", "rmse", 2500, _centres),
+    "centres": Recipe("select", "rmse", 1200, _centres),
     "exact-values": Recipe("test", "roc_auc", 6000, _exact_values),
     "missing-values": Recipe("test", "logloss", 3000, _missing),
     "segments": Recipe("test", "logloss", 3000, _segments),
