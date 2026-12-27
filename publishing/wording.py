@@ -40,6 +40,31 @@ METRIC_WORDS = {
     "medae": ("Median absolute error", "Half of the predictions are closer than this to the truth. Lower is better."),
 }
 
+# slug -> (metric label, metric explanation, what the competition asks for), for the ones a metric name cannot explain
+COMPETITION_WORDS = {
+    "google-verifiable-quantum-circuit-compilation": (
+        "Improvement over the reference circuits",
+        "How many times cheaper the agent's circuits are than the ones Google started from, averaged over the three "
+        "tasks. 1.0 means no cheaper.",
+        "Shrink three quantum circuits, for fusion energy, chemistry and optimisation, so that a real quantum computer "
+        "could run them sooner."),
+    "petfinder-ai-fur-good": (
+        "Judges' score", "People from PetFinder.my and Kaggle grade every finished project out of 100.",
+        "Build a working website or app that raises money online for animal shelters, with real data science behind it."),
+    "squares-in-squares": (
+        "Wasted space", "How much longer the side of each big square is than a perfect fit, added up over 1,000 puzzles.",
+        "Pack equal small squares into the smallest big square that will hold them, for every count from 1 to 1,000."),
+    "santa-2026": (
+        "Total steps", "The number of arithmetic steps used, added up over 1,000 puzzles.",
+        "Reach very large target numbers from tiny starting ones by adding, subtracting, multiplying and dividing, in as "
+        "few steps as possible."),
+    "novartis-breastcancer": (
+        "Concordance index", "How often the model picks which of two patients gets worse sooner. 0.5 is guessing, 1.0 is "
+                             "perfect.",
+        "Predict how soon advanced breast cancer will get worse, from the first 99 days of treatment."),
+    "name-that-llm": (None, None, "Read a piece of writing and name the AI model that wrote it."),
+}
+
 _SIMPLE_NAME = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 
 
@@ -85,6 +110,13 @@ def with_article(key: str) -> str:
 
 def metric_words(name: str) -> tuple[str, str]:
     return METRIC_WORDS.get(name, (name.replace("_", " ").capitalize(), "The score this competition is judged on."))
+
+
+def competition_words(slug: str, metric: str) -> tuple[str, str, str | None]:
+    """(metric label, metric explanation, what the competition asks for). The last is None when nobody wrote it."""
+    label, explain = metric_words(metric)
+    own_label, own_explain, about = COMPETITION_WORDS.get(slug, (None, None, None))
+    return own_label or label, own_explain or explain, about
 
 
 def fmt_score(value: float) -> str:

@@ -17,6 +17,7 @@ from core.proc import PidLock
 from evaluation.metrics import METRICS
 from publishing import publisher as pub
 from publishing.machine import History
+from publishing.remote import RemoteMachines, parse_reading
 from publishing.snapshot import ReadOnlyTracker, build_snapshot, safe_note
 from publishing.wording import FAMILY_LABELS, METRIC_WORDS, describe, model_key, model_label, with_article
 
@@ -110,7 +111,7 @@ def test_snapshot_has_exactly_the_contract_fields(add_comp, add_exp, tracker, sn
     assert set(doc["running"][0]) == {"id", "competition", "kind", "model", "model_label", "resource", "started_at",
                                       "folds_done", "folds_total", "eta_seconds", "plain"}
     assert set(doc["competitions"][0]) == {
-        "slug", "title", "url", "status", "deadline", "task", "metric", "best_cv", "best_public", "best_private", "rank",
+        "slug", "title", "url", "status", "deadline", "format", "about", "task", "metric", "best_cv", "best_public", "best_private", "rank",
         "teams", "leader_score", "experiments", "submissions", "progress", "models"}
     assert set(doc["experiments"][0]) == {"id", "competition", "kind", "model", "model_label", "status", "cv", "new_best",
                                           "seconds", "resource", "created_at", "finished_at", "plain", "note"}
@@ -538,3 +539,98 @@ def test_external_competitions_publish_scores_and_nothing_else(add_comp, add_exp
         assert comp["metric"]["name"] == "score" and comp["metric"]["direction"] == "minimize" and comp["metric"]["label"]
         assert {e["kind"] for e in doc["experiments"]} <= SITE_KINDS and {e["note"] for e in doc["experiments"]} == {None}
         assert [s["cv"] for s in doc["submissions"]] == [None, 71234.5]
+
+
+def test_known_competitions_say_what_they_ask_for(add_comp, snap):
+    add_comp("squares-in-squares", title="Squares in Squares", metric=None, task_type=None, direction="minimize",
+             external={"kind": "exact", "verifier": "x.verify:verify"})
+    add_comp()
+    by_slug = {c["slug"]: c for c in snap()["competitions"]}
+    assert "square" in by_slug["squares-in-squares"]["about"]
+    assert by_slug["squares-in-squares"]["metric"]["explain"] != METRIC_WORDS_FALLBACK
+    assert by_slug[SLUG]["about"] is None and by_slug[SLUG]["format"] == "scored"
+
+
+METRIC_WORDS_FALLBACK = "The score this competition is judged on."
+
+
+# Competitions judged by people: nothing to train or rank, so they come from the settings
+
+def test_judged_competitions_come_from_the_settings(add_comp, snap):
+    add_comp()
+    judged = [{"slug": "petfinder-ai-fur-good", "title": "PetFinder: AI Fur Good", "deadline": "2027-02-28T23:59:00",
+               "joined": at(-30), "secret": "SENTINEL"}, {"title": "no slug"}, "nonsense", {"slug": SLUG, "title": "Twice"}]
+    asked = []
+    doc = snap(judged=judged, leaderboard=lambda slug: asked.append(slug))
+    comp = next(c for c in doc["competitions"] if c["slug"] == "petfinder-ai-fur-good")
+    scored = next(c for c in doc["competitions"] if c["slug"] == SLUG)
+    assert len(doc["competitions"]) == 2 and doc["agent"]["totals"]["competitions"] == 2
+    assert set(comp) == set(scored) and comp["format"] == "judged" and comp["status"] == "live"
+    assert comp["about"] and comp["rank"] is None and comp["experiments"] == 0
+    assert asked == [SLUG] and "SENTINEL" not in json.dumps(doc)
+    assert any(a["type"] == "joined" and a["competition"] == comp["slug"] for a in doc["activity"])
+
+
+# Other computers, read over SSH
+
+READING = """gpu NVIDIA GB10, 96, [N/A], [N/A], 79, 65.33
+cpu 100 0 100 800 0 0 0 0 0 0
+cpu 150 0 150 900 0 0 0 0 0 0
+mem 1000 250
+agent 1
+"""
+
+
+def test_remote_reading_is_parsed():
+    assert parse_reading(READING) == {
+        "gpu": {"name": "NVIDIA GB10", "util_pct": 96, "mem_used_mb": None, "mem_total_mb": None, "temp_c": 79,
+                "power_w": 65}, "cpu_pct": 50, "ram_pct": 75, "agent_busy": True}
+    bare = parse_reading("cpu 1 0 1 8 0 0 0 0\ncpu 1 0 1 8 0 0 0 0\nmem 0 0\nagent 0\n")
+    assert bare == {"gpu": None, "cpu_pct": None, "ram_pct": None, "agent_busy": False}
+    with pytest.raises(ValueError):
+        parse_reading("To authenticate, visit: https://login.example.com/a/SENTINEL")
+
+
+def test_remote_machine_goes_offline_without_leaking_anything(root):
+    clock, replies = SimpleNamespace(now=NOW), [READING, OSError("SENTINEL host")]
+
+    def ask(target):
+        assert target == "someone@10.9.8.7"
+        reply = replies.pop(0) if replies else OSError("SENTINEL")
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    remotes = RemoteMachines([{"name": "DGX Spark", "ssh": "someone@10.9.8.7"}], root, ask=ask, clock=lambda: clock.now)
+    first = remotes.snapshot()[0]
+    assert first["online"] is False and first["read_at"] is None and first["history"] == []   # nothing read yet
+    remotes.refresh()
+    seen = remotes.snapshot()[0]
+    assert set(seen) == {"name", "online", "read_at", "agent_busy", "gpu", "cpu_pct", "ram_pct", "history"}
+    assert seen["online"] and seen["agent_busy"] and seen["read_at"] == at(0) and len(seen["history"]) == 1
+    remotes.refresh()
+    assert len(replies) == 1                                   # not due yet
+    clock.now += 61
+    remotes.refresh()
+    gone = remotes.snapshot()[0]
+    assert gone["online"] is False and gone["agent_busy"] is False and gone["read_at"] == at(0)
+    clock.now += 61
+    remotes.refresh()
+    assert remotes.machines[0].tried_at == NOW + 61            # a failure waits longer than a success
+    assert not any(word in json.dumps(gone) for word in ("SENTINEL", "10.9.8.7", "someone"))
+
+
+@pytest.mark.parametrize("target", ["-oProxyCommand=calc", "a b", "", None, "x;y", "u@-h"])
+def test_remote_targets_cannot_carry_options(root, target):
+    assert RemoteMachines([{"name": "X", "ssh": target}], root).machines == []
+
+
+def test_slow_remote_does_not_hold_up_the_loop(root):
+    release = threading.Event()
+    remotes = RemoteMachines([{"name": "X", "ssh": "u@h"}], root, ask=lambda t: release.wait(5) and READING)
+    begun = time.monotonic()
+    remotes.refresh_in_background()
+    remotes.refresh_in_background()
+    assert time.monotonic() - begun < 1
+    release.set()
+    remotes.refresh_in_background(wait=5)
+    assert remotes.snapshot()[0]["online"]

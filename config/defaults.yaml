@@ -71,3 +71,5 @@ autosubmit:
 publish:                          # `main.py publish`: live status for the public site (docs/live-snapshot.md)
   url: null                       # site address, https only; env KAGGLE_AGENT_PUBLISH_URL overrides it
   token_file: config/site_token.txt   # bearer token (git-ignored); env KAGGLE_AGENT_PUBLISH_TOKEN overrides it
+  machines: []                    # other computers to show, read over SSH: [{name: DGX Spark, ssh: user@host}]
+  judged: []                      # competitions judged by people: [{slug: ..., title: ..., deadline: ..., joined: ...}]

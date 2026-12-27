@@ -318,6 +318,10 @@ python main.py publish               # keep sending: on every change, at least e
 Set the site address in the git-ignored `config/local.yaml` (`publish: {url: https://...}`) and save the site's token
 to `config/site_token.txt` (also git-ignored), or use `KAGGLE_AGENT_PUBLISH_URL` and `KAGGLE_AGENT_PUBLISH_TOKEN`.
 
+Two optional lists in the same `publish:` block add more to the page. `machines: [{name: DGX Spark, ssh: user@host}]` shows
+another computer's load, read over SSH once a minute (only the name and the readings are published). `judged: [{slug: ...,
+title: ..., deadline: ..., joined: ...}]` shows competitions that people judge, which have no leaderboard to follow.
+
 The snapshot is an allow-list ([docs/live-snapshot.md](docs/live-snapshot.md)): no data, column names, feature code,
 hyperparameters, errors, paths or holdout scores. A hypothesis is shown only after the competition's deadline, and only
 when nothing in it looks like a path, token, name, column, code identifier or model setting.

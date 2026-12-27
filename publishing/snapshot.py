@@ -24,7 +24,8 @@ from agents.claude_research import research_settings
 from core.workspace import Workspace, WorkspaceError
 from evaluation.metrics import METRICS
 from experiments.features import RECIPES
-from publishing.wording import (describe, fmt_score, in_sentence, metric_words, model_key, model_label, with_article)
+from publishing.wording import (competition_words, describe, fmt_score, in_sentence, model_key, model_label,
+                                with_article)
 from tracking.db import EXTERNAL_KINDS, Tracker
 
 log = logging.getLogger("kaggle_agent.publish")
@@ -248,11 +249,11 @@ def _competition(ws: Workspace, tracker: Tracker, config: dict[str, Any], now: d
     ranked = sorted(models.values(), key=lambda m: m["best_cv"], reverse=maximize)
     position = position or NO_POSITION
     metric = config["metric"] if config["metric"] in METRICS else "score"      # never a name we do not know
-    label, explain = metric_words(metric)
+    label, explain, about = competition_words(ws.slug, metric)
     public = {
         "slug": ws.slug, "title": str(config.get("title") or ws.slug)[:200],
         "url": f"https://www.kaggle.com/competitions/{ws.slug}", "status": status,
-        "deadline": None if status == "practice" else _iso(deadline),
+        "deadline": None if status == "practice" else _iso(deadline), "format": "scored", "about": about,
         "task": config["task_type"] if config["task_type"] in TASKS else None,
         "metric": {"name": metric, "label": label, "direction": config["direction"], "explain": explain},
         "best_cv": _num(best),
@@ -266,6 +267,26 @@ def _competition(ws: Workspace, tracker: Tracker, config: dict[str, Any], now: d
     }
     return {"public": public, "ws": ws, "config": config, "exps": exps, "subs": subs, "folds": folds,
             "new_best": {p["id"] for p in progress}}
+
+
+def _judged(entry: Any, now: datetime) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """(public entry, activity) for a competition that people judge. There is nothing to train, score or rank here, so it
+    has no workspace and comes from publish.judged in the settings: {slug, title, deadline, joined}."""
+    slug = str(entry.get("slug") or "") if isinstance(entry, dict) else ""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,99}", slug):
+        return None
+    deadline, title = parse_time(entry.get("deadline")), str(entry.get("title") or slug)[:200]
+    status = competition_status(deadline, now)
+    label, explain, about = competition_words(slug, "score")
+    public = {
+        "slug": slug, "title": title, "url": f"https://www.kaggle.com/competitions/{slug}", "status": status,
+        "deadline": None if status == "practice" else _iso(deadline), "format": "judged", "about": about, "task": None,
+        "metric": {"name": "score", "label": label, "direction": "maximize", "explain": explain},
+        "best_cv": None, "best_public": None, "best_private": None, **NO_POSITION,
+        "experiments": 0, "submissions": 0, "progress": [], "models": [],
+    }
+    joined = _iso(entry.get("joined"))
+    return public, [{"t": joined, "type": "joined", "competition": slug, "text": f"Started working on {title}."}] if joined else []
 
 
 def _experiment(comp: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
@@ -394,7 +415,7 @@ def _agent(comps: list[dict[str, Any]], tracker: Tracker, live: list[tuple[dict,
 
 def build_snapshot(tracker: Tracker, root: Path, *, machine: dict[str, Any] | None = None,
                    leaderboard: Callable[[str], dict[str, Any] | None] | None = None,
-                   now: float | None = None, include_simulated: bool = False) -> dict[str, Any]:
+                   now: float | None = None, include_simulated: bool = False, judged: Any = None) -> dict[str, Any]:
     """The v1 document. Reads the database and workspaces, writes nothing and never touches the network."""
     t = datetime.fromtimestamp(now if now is not None else time.time(), timezone.utc)
     with tracker.conn() as c:
@@ -429,13 +450,20 @@ def build_snapshot(tracker: Tracker, root: Path, *, machine: dict[str, Any] | No
                   key=lambda ce: (order[ce[0]["public"]["status"]], ce[1]["resource"] != "gpu", ce[1]["id"]))
     family = {e["id"]: model_key(e["model_family"], e["kind"]) for _, e in exps}
     subs = sorted(((c, s) for c in comps for s in c["subs"]), key=lambda cs: cs[1]["id"], reverse=True)
-    comps_public = sorted((c["public"] for c in reversed(comps)), key=lambda c: order[c["status"]])
+    public = [c["public"] for c in reversed(comps)]
+    for entry in judged if isinstance(judged, list) else []:
+        made = _judged(entry, t)
+        if made and made[0]["slug"] not in {c["slug"] for c in public}:
+            public.insert(0, made[0])
+            activity += made[1]
+    agent = _agent(comps, tracker, live, t)
+    agent["totals"]["competitions"] = len(public)
     return {
         "v": 1, "generated_at": t.isoformat(timespec="seconds"),
-        "agent": _agent(comps, tracker, live, t),
-        "machine": machine or {"gpu": None, "cpu_pct": None, "ram_pct": None, "history": []},
+        "agent": agent,
+        "machine": machine or {"gpu": None, "cpu_pct": None, "ram_pct": None, "history": [], "others": []},
         "running": [_running(c, e, t) for c, e in live],
-        "competitions": comps_public,
+        "competitions": sorted(public, key=lambda c: order[c["status"]]),
         "experiments": [_experiment(c, e) for c, e in exps[:MAX_EXPERIMENTS]],
         "submissions": [_submission(c, s, family) for c, s in subs[:MAX_SUBMISSIONS]],
         "activity": sorted(activity, key=lambda a: a["t"], reverse=True)[:MAX_ACTIVITY],

@@ -41,6 +41,12 @@ All times are ISO-8601 UTC. `null` means unknown. The site treats a snapshot old
             "temp_c": 61, "power_w": 240},     // null when there is no GPU
     "cpu_pct": 74, "ram_pct": 61,
     "history": [{"t": "2026-12-23T18:59:00+00:00", "gpu": 90, "cpu": 70}]   // oldest first, at most 90 points
+    "others": [{                               // other computers, read over SSH (publish.machines); may be missing
+      "name": "DGX Spark", "online": true,     // false: the last attempt failed or the reading is over 5 minutes old
+      "read_at": "2026-12-23T18:59:30+00:00",  // when these figures were read, null when never
+      "agent_busy": true,                      // one of the agent's own jobs is running there
+      "gpu": {...}, "cpu_pct": 1, "ram_pct": 74, "history": [...]    // as above
+    }]
   },
   "running": [{
     "id": 131, "competition": "playground-series-s6e12", "kind": "train",   // train | tune | ensemble
@@ -53,6 +59,8 @@ All times are ISO-8601 UTC. `null` means unknown. The site treats a snapshot old
     "url": "https://www.kaggle.com/competitions/playground-series-s6e12",
     "status": "live",                          // live (ranked, open) | practice (no end date) | finished
     "deadline": "2026-12-31T23:59:00+00:00",
+    "format": "scored",                        // scored | judged (people grade it: no scores or rank); missing = scored
+    "about": null,                             // one sentence on what it asks for, when `task` cannot say it
     "task": "binary",                          // binary | multiclass | regression, or null for any other kind of task
     "metric": {"name": "roc_auc", "label": "ROC AUC", "direction": "maximize",
                "explain": "How often the model ranks a true case above a false one. 0.5 is guessing, 1.0 is perfect."},

@@ -23,6 +23,7 @@ from competitions.kaggle_client import KaggleApiClient
 from core.proc import PidLock
 from core.settings import PROJECT_ROOT, load_settings, workspaces_root
 from publishing.machine import History, read_json, sample_machine, write_json
+from publishing.remote import RemoteMachines
 from publishing.snapshot import NO_POSITION, ReadOnlyTracker, build_snapshot
 
 log = logging.getLogger("kaggle_agent.publish")
@@ -220,8 +221,12 @@ def _paths() -> tuple[Path, Path, Path]:
     return root / ".publish_history.json", root / ".kaggle_standings.json", root / ".publish.lock"
 
 
-def _machine(history: History, reading: dict[str, Any], now: float) -> dict[str, Any]:
-    return {**reading, "history": history.recent(now)}
+def _setting(name: str) -> Any:
+    return (load_settings().get("publish") or {}).get(name)
+
+
+def _machine(history: History, reading: dict[str, Any], now: float, remotes: RemoteMachines) -> dict[str, Any]:
+    return {**reading, "history": history.recent(now), "others": remotes.snapshot()}
 
 
 def preview(include_simulated: bool = False) -> dict[str, Any]:
@@ -229,7 +234,9 @@ def preview(include_simulated: bool = False) -> dict[str, Any]:
     history_path, standings_path, _ = _paths()
     now = time.time()
     return build_snapshot(ReadOnlyTracker(), workspaces_root(), now=now, include_simulated=include_simulated,
-                          machine=_machine(History(history_path), sample_machine(0.3), now),
+                          judged=_setting("judged"),
+                          machine=_machine(History(history_path), sample_machine(0.3), now,
+                                           RemoteMachines(_setting("machines"), workspaces_root())),
                           leaderboard=Standings(standings_path).get)
 
 
@@ -243,16 +250,18 @@ def run(once: bool = False, include_simulated: bool = False) -> dict[str, Any]:
     try:
         tracker, root = ReadOnlyTracker(), workspaces_root()
         history, standings = History(history_path), Standings(standings_path)
+        remotes, judged = RemoteMachines(_setting("machines"), root), _setting("judged")
 
         def build() -> dict[str, Any]:
             now, reading = time.time(), sample_machine(0.3 if once else None)
             history.add(now, (reading["gpu"] or {}).get("util_pct"), reading["cpu_pct"])
 
             def snapshot() -> dict[str, Any]:
-                return build_snapshot(tracker, root, now=now, include_simulated=include_simulated,
-                                      machine=_machine(history, reading, now), leaderboard=standings.get)
+                return build_snapshot(tracker, root, now=now, include_simulated=include_simulated, judged=judged,
+                                      machine=_machine(history, reading, now, remotes), leaderboard=standings.get)
             doc = snapshot()
             standings.refresh_in_background(wait=20.0 if once else 0.0)
+            remotes.refresh_in_background(wait=25.0 if once else 0.0)
             return snapshot() if once else doc
 
         def send(doc: dict[str, Any]) -> None:
