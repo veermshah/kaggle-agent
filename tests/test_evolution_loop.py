@@ -27,9 +27,10 @@ from evolution.editor import ClaudeEditor, EditorError, RandomEditor, probe_cont
 from evolution.feedback import write_feedback
 from experiments.spec import normalize_spec
 
-SEARCH, SELECT, TEST = ("wide", "tall", "steep"), ("hidden_oak", "hidden_elm"), ("secret_a", "secret_b", "secret_c")
+SEARCH, SELECT, TEST = ("wide", "tall", "steep"), ("hidden_oak", "hidden_elm"), tuple(f"secret_{x}" for x in "abcdef")
 BASE = {"wide": 0.41, "tall": 0.52, "steep": 0.63, "hidden_oak": 0.3711, "hidden_elm": 0.2937,
-        "secret_a": 0.5123, "secret_b": 0.4777, "secret_c": 0.6181}
+        "secret_a": 0.5123, "secret_b": 0.4777, "secret_c": 0.6181, "secret_d": 0.4419, "secret_e": 0.5532,
+        "secret_f": 0.3876}
 
 
 @dataclass(frozen=True)
@@ -597,6 +598,15 @@ def test_adopt_needs_a_clear_win_on_the_test_split(archive, fakes, home):
                                                "test split used", "adopted", "rolled back"]
     assert {"low", "high", "mean"} <= set(decisions[1]["difference"])
     assert loop.show(archive, 1)["decisions"][0]["event"] == "test split used"
+
+
+def test_adopt_refuses_a_benchmark_with_too_few_test_tasks(archive, fakes, home, monkeypatch):
+    loop.run(archive, Script(policy_text(0.1)), 1, home / "bench")
+    few = [t for t in fakes.tasks.tasks("test")][:5]
+    monkeypatch.setattr(fakes.tasks, "tasks", lambda split=None: few)
+    with pytest.raises(loop.LoopError, match="at least 6 different test tasks"):
+        loop.adopt(archive, 1, home / "bench")
+    assert loop.test_uses(archive) == 0 and fakes.policy.installs == []      # refused before anyone looked
 
 
 def test_an_interrupted_look_at_the_test_split_still_counts(archive, fakes, home):

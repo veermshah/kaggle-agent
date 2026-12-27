@@ -37,6 +37,7 @@ SMOKE_SECONDS = 60
 MAX_REFUSED = 10
 MAX_EDITOR_FAILURES = 3     # in a row: no login or no quota left, so more tries would not help
 MIN_PAIRS = 6               # six pairs that all point the same way happen by luck 3% of the time
+MIN_TEST_TASKS = 6          # the same, for adoption: a bootstrap over fewer tasks gives intervals that are too narrow
 TEST_TASK_GENERATIONS = 5   # what an editor is told in an editor test, where there is no real countdown
 
 
@@ -441,6 +442,10 @@ def _live(archive: Archive) -> tuple[int | None, Path]:
 def adopt(archive: Archive, variant_id: int, home: Path, workers: int = 2) -> dict[str, Any]:
     """Put a variant into use if it beats the current policy on tasks nothing else has ever looked at."""
     tasks = _module("tasks").tasks("test")
+    names = {t.name for t in tasks}
+    if len(names) < MIN_TEST_TASKS:
+        raise LoopError(f"Adoption needs at least {MIN_TEST_TASKS} different test tasks and the benchmark has "
+                        f"{len(names)}. A win on so few could easily be luck")
     with _exclusive(archive):
         entry, (current, current_dir) = archive.get(variant_id), _live(archive)
         if entry["score"] is None:

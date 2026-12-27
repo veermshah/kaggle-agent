@@ -66,7 +66,8 @@ LLM editor has to beat.
 ## Adoption
 
 `evolve adopt --id N` runs the `test` split and compares with the current policy, paired by task and seed. It refuses
-unless the bootstrap 95% interval of the difference is above zero. It pins the sha256; a changed file falls back to
+unless the bootstrap 95% interval of the difference is above zero, and refuses outright with fewer than 6 different test
+tasks, because a bootstrap over so few gives intervals that are too narrow. It pins the sha256; a changed file falls back to
 the built-in heuristic. A competition uses the adopted policy with `agent: {type: evolved}` in its settings.
 
 ## Interfaces
@@ -118,3 +119,9 @@ it, so they never touch the real tracker.
 - A policy never sees published predictions (`ctx.outside` is None for it). Only the fallback heuristic proposes those.
 - The screen and the child process are defence in depth, not a sandbox: a bug in CPython, numpy or pandas could get past
   them. Adoption therefore stays a person's decision, after reading the diff.
+- `loop.run(..., *, max_hours, max_cost)` and `loop.editor_test(..., *, editor, children=3, max_hours, max_cost)`. The
+  limits are checked between generations, so a run can go over `max_hours` by one generation.
+- New loop functions behind the commands: `init`, `stop`, `rollback`, `overview` and `show`. `evolution/feedback.py`
+  writes what an editor may read.
+- The archive also has `replays`, `record_start`, `lineage` and `clean`. It is tied to the task list and to
+  `bench.BENCH_VERSION`: after a benchmark change, old scores cannot be compared, so a new archive is needed.
