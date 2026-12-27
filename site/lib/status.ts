@@ -42,11 +42,12 @@ export function bubbleRole(e: Experiment): "best" | "done" | "now" | "todo" | "f
 
 type Standing = Pick<Competition, "status" | "rank" | "teams">;
 
-/** Most interesting race first: open ones with a rank (best standing first), then other ranked ones, then those
-    the agent has not entered yet. */
+/** Most interesting race first: open ones before the rest, and in both groups the best standing first and those
+    without a rank last. */
 export function byStanding(a: Standing, b: Standing): number {
   const place = (c: Standing) => (c.rank && c.teams ? c.rank / c.teams : null);
+  const open = Number(b.status === "live") - Number(a.status === "live");
   const [x, y] = [place(a), place(b)];
-  if (x === null || y === null) return Number(x === null) - Number(y === null);
-  return Number(b.status === "live") - Number(a.status === "live") || x - y;
+  if (open || x === null || y === null) return open || Number(x === null) - Number(y === null);
+  return x - y;
 }

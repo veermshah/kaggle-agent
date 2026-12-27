@@ -30,13 +30,13 @@ describe("status", () => {
     expect(progressForm(job({ folds_total: 0 }))).toBe("unknown");
   });
 
-  it("puts open races with a rank first and races not entered yet last", () => {
+  it("puts open races first, and in each group those without a rank last", () => {
     const races = [
       { name: "not entered", status: "live" as const, rank: null, teams: 11000 },
       { name: "practice", status: "practice" as const, rank: 1, teams: 100 },
       { name: "open, behind", status: "live" as const, rank: 60, teams: 100 },
       { name: "open, ahead", status: "live" as const, rank: 30, teams: 100 },
     ];
-    expect(races.sort(byStanding).map((r) => r.name)).toEqual(["open, ahead", "open, behind", "practice", "not entered"]);
+    expect(races.sort(byStanding).map((r) => r.name)).toEqual(["open, ahead", "open, behind", "not entered", "practice"]);
   });
 });

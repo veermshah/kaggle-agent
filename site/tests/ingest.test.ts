@@ -47,6 +47,26 @@ describe("handleIngest", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(fixture());
   });
 
+  it("still accepts a publisher that knows nothing of other computers or judged competitions", async () => {
+    const old = fixture();
+    delete old.machine.others;
+    for (const c of old.competitions) {
+      delete c.format;
+      delete c.about;
+    }
+    expect((await ingest(post(JSON.stringify(old)))).status).toBe(200);
+    const saved = save.mock.calls[0][0];
+    expect(saved.machine.others).toEqual([]);
+    expect(saved.competitions[0]).toMatchObject({ format: "scored", about: null });
+  });
+
+  it("drops anything extra said about another computer", async () => {
+    const doc = fixture();
+    doc.machine.others[0].ssh = "someone@10.9.8.7";
+    expect((await ingest(post(JSON.stringify(doc)))).status).toBe(200);
+    expect(JSON.stringify(save.mock.calls[0][0])).not.toContain("10.9.8.7");
+  });
+
   it("answers 401 to a bad, missing or unconfigured token, and stores nothing", async () => {
     const body = JSON.stringify(fixture());
     expect((await ingest(post(body, "Bearer nope"))).status).toBe(401);

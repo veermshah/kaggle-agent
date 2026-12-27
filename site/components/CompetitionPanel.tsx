@@ -11,6 +11,10 @@ import { Term } from "./Term";
 
 const statusLabel = { live: "Open", practice: "Practice", finished: "Finished" } as const;
 
+/** An open competition with nothing done in it yet has only just been joined. */
+const tabLabel = (c: Competition) =>
+  c.status === "live" && c.experiments === 0 && c.submissions === 0 ? "Just joined" : statusLabel[c.status];
+
 const taskText = {
   binary: "The task: answer yes or no for every row of a table.",
   multiclass: "The task: put every row of a table into one of several categories.",
@@ -66,7 +70,7 @@ export function Competitions({
                   key={c.slug}
                 >
                   <span>{c.title}</span>
-                  <span className="quiet">{statusLabel[c.status]}</span>
+                  <span className="quiet">{tabLabel(c)}</span>
                 </button>
               ))}
             </div>
@@ -110,12 +114,14 @@ function CompetitionPanel({
   submissions: Submission[];
   chartEnd: number;
 }) {
+  if (c.format === "judged") return <JudgedPanel competition={c} />;
+  const started = c.experiments > 0 || c.submissions > 0;
   return (
     <>
       <div className="competition-intro">
         <h3>{c.title}</h3>
         <p>
-          <Deadline competition={c} /> {c.task && taskText[c.task]}
+          <Deadline competition={c} /> {c.about ? `The task: ${c.about[0].toLowerCase()}${c.about.slice(1)}` : c.task && taskText[c.task]}
         </p>
         <p>
           Scored by <strong>{c.metric.label}</strong>. {c.metric.explain}
@@ -132,22 +138,46 @@ function CompetitionPanel({
         <Scores competition={c} />
       </div>
 
-      <div className="block">
-        <h4>Best practice score over time</h4>
-        <StepChart competition={c} end={chartEnd} />
-      </div>
+      {started ? (
+        <>
+          <div className="block">
+            <h4>Best practice score over time</h4>
+            <StepChart competition={c} end={chartEnd} />
+          </div>
 
-      <div className="two-up">
-        <div className="block">
-          <h4>Best score from each kind of model</h4>
-          <Models competition={c} />
-        </div>
-        <div className="block">
-          <h4>Sent to Kaggle</h4>
-          <Submissions competition={c} submissions={submissions} />
-        </div>
-      </div>
+          <div className="two-up">
+            <div className="block">
+              <h4>Best score from each kind of model</h4>
+              <Models competition={c} />
+            </div>
+            <div className="block">
+              <h4>Sent to Kaggle</h4>
+              <Submissions competition={c} submissions={submissions} />
+            </div>
+          </div>
+        </>
+      ) : (
+        <p className="empty">The agent has only just joined. Its first scores will show up here.</p>
+      )}
     </>
+  );
+}
+
+/** People grade these, so there is no leaderboard, practice score or rank to draw. */
+function JudgedPanel({ competition: c }: { competition: Competition }) {
+  return (
+    <div className="competition-intro">
+      <h3>{c.title}</h3>
+      <p>
+        <Deadline competition={c} /> {c.about && `The task: ${c.about[0].toLowerCase()}${c.about.slice(1)}`}
+      </p>
+      <p>
+        <strong>Judged by people, not by a leaderboard.</strong> {c.metric.explain}
+      </p>
+      <p>
+        <a href={c.url}>See this competition on Kaggle</a>
+      </p>
+    </div>
   );
 }
 
@@ -179,7 +209,7 @@ function Rank({ competition: c }: { competition: Competition }) {
         <p className="figure-text">Not ranked</p>
         <p>
           {c.submissions === 0
-            ? "The agent hasn’t sent predictions to this competition yet."
+            ? "The agent hasn’t sent anything to this competition yet."
             : "Kaggle hasn’t reported a rank for this competition."}
           {c.teams ? ` ${formatInt(c.teams)} teams are taking part.` : ""}
         </p>

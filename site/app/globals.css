@@ -784,12 +784,21 @@ dd {
   padding-block: clamp(2.25rem, 5vw, 3.5rem);
   background: var(--paper);
   color: var(--text);
+}
+
+.computer {
   display: grid;
   gap: 1.75rem clamp(2rem, 5vw, 4rem);
 }
 
+.computer + .computer {
+  margin-top: clamp(2rem, 4vw, 2.75rem);
+  padding-top: clamp(2rem, 4vw, 2.75rem);
+  border-top: 1px solid var(--line);
+}
+
 @media (min-width: 60rem) {
-  .machine {
+  .computer {
     grid-template-columns: 15rem minmax(0, 1fr) 17rem;
     align-items: start;
   }
@@ -961,6 +970,12 @@ svg .crosshair {
   margin-bottom: 2rem;
   overflow-x: auto;
   border-bottom: 2px solid var(--line);
+}
+
+@media (min-width: 60rem) {
+  .tabs {
+    flex-wrap: wrap;
+  }
 }
 
 .tabs button {

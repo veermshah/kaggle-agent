@@ -10,10 +10,10 @@ type Point = Machine["history"][number];
 const percent = (v: number | null) => (v === null ? "–" : `${Math.round(v)}%`);
 
 /** GPU and CPU load over the last stretch. GPU is the story, so CPU stays in a neutral ink. */
-export function Sparkline({ history }: { history: Point[] }) {
+export function Sparkline({ history, name }: { history: Point[]; name: string }) {
   const [active, setActive] = useState<number | null>(null);
   const timeZone = useTimeZone();
-  if (history.length < 2) return null;
+  if (history.length < 2) return <p className="spark quiet">The load chart starts after a few readings.</p>;
 
   const times = history.map((p) => Date.parse(p.t));
   const start = times[0];
@@ -64,7 +64,7 @@ export function Sparkline({ history }: { history: Point[] }) {
         className="spark-plot"
         tabIndex={0}
         role="group"
-        aria-label="Load chart. Use the left and right arrow keys to read values."
+        aria-label={`Load chart for ${name}. Use the left and right arrow keys to read values.`}
         onPointerMove={onPointer}
         onPointerDown={onPointer}
         // After a tap the reading stays up until the chart loses focus.

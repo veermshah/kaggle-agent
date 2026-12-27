@@ -21,6 +21,20 @@ const gpu = z.object({
   power_w: orNull(z.number()),
 });
 
+const history = z.array(z.object({ t: time, gpu: orNull(z.number()), cpu: orNull(z.number()) })).max(90);
+
+/** Another computer the agent uses. The publisher reads it from afar, so it can be out of reach. */
+const otherMachine = z.object({
+  name: text(60),
+  online: z.boolean(),
+  read_at: orNull(time),
+  agent_busy: z.boolean(),
+  gpu: orNull(gpu),
+  cpu_pct: orNull(z.number()),
+  ram_pct: orNull(z.number()),
+  history,
+});
+
 const running = z.object({
   id: count,
   competition: text(200),
@@ -42,6 +56,8 @@ const competition = z.object({
   url: text(500).regex(/^https:\/\/www\.kaggle\.com\//),
   status: z.enum(["live", "practice", "finished"]),
   deadline: orNull(time),
+  format: z.enum(["scored", "judged"]).nullish().transform((v) => v ?? "scored"),
+  about: orNull(text(600)),
   task: orNull(z.enum(["binary", "multiclass", "regression"])),
   metric: z.object({
     name: text(80),
@@ -121,7 +137,8 @@ export const snapshotSchema = z
       gpu: orNull(gpu),
       cpu_pct: orNull(z.number()),
       ram_pct: orNull(z.number()),
-      history: z.array(z.object({ t: time, gpu: orNull(z.number()), cpu: orNull(z.number()) })).max(90),
+      history,
+      others: z.array(otherMachine).max(8).nullish().transform((v) => v ?? []),
     }),
     running: z.array(running).max(50),
     competitions: z.array(competition).max(100),
@@ -146,4 +163,5 @@ export type Experiment = Snapshot["experiments"][number];
 export type Submission = Snapshot["submissions"][number];
 export type Activity = Snapshot["activity"][number];
 export type Machine = Snapshot["machine"];
+export type OtherMachine = Machine["others"][number];
 export type Direction = Competition["metric"]["direction"];

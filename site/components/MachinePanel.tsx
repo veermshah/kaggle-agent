@@ -1,16 +1,67 @@
 "use client";
 
-import type { Machine } from "@/lib/snapshot";
+import type { Machine, OtherMachine } from "@/lib/snapshot";
 import { isOffline } from "@/lib/status";
-import { useClock } from "./clock";
+import { TimeAgo, useClock } from "./clock";
 import { Sparkline } from "./Sparkline";
 
 const gb = (mb: number) => (mb / 1024).toFixed(1);
+const shortName = (name: string) => name.replace(/^NVIDIA (GeForce )?/, "");
 
+type Load = Pick<Machine, "gpu" | "cpu_pct" | "ram_pct" | "history">;
+
+/** Every computer the agent runs on, one row each. */
 export function MachinePanel({ machine, generatedAt }: { machine: Machine; generatedAt: string }) {
   const stale = useClock((now) => isOffline(generatedAt, now));
   const { gpu } = machine;
-  const main = gpu ? gpu.util_pct : machine.cpu_pct;
+  return (
+    <section className="machine" aria-label="The computers">
+      <Computer
+        id="machine"
+        name={gpu ? shortName(gpu.name) : "The computer"}
+        note={gpu ? "The graphics card doing the running" : "The machine doing the running"}
+        load={machine}
+        stale={stale}
+      />
+      {machine.others.map((other, i) => (
+        <OtherComputer key={other.name} id={`machine-${i + 2}`} machine={other} stale={stale} />
+      ))}
+    </section>
+  );
+}
+
+function OtherComputer({ id, machine, stale }: { id: string; machine: OtherMachine; stale: boolean }) {
+  const name = shortName(machine.name);
+  if (!machine.online) {
+    return (
+      <div className="computer">
+        <div className="machine-load">
+          <h2 id={id}>{name}</h2>
+          <p>A second computer, for the long jobs</p>
+          <p>
+            Out of reach right now.
+            {machine.read_at && (
+              <>
+                {" "}
+                Last heard from <TimeAgo at={machine.read_at} />.
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+    );
+  }
+  const working = machine.agent_busy
+    ? "Running a long job for the agent"
+    : (machine.gpu?.util_pct ?? machine.cpu_pct ?? 0) >= 10
+      ? "Busy with other work"
+      : "Free for the next long job";
+  return <Computer id={id} name={name} note={working} load={machine} stale={stale} />;
+}
+
+function Computer({ id, name, note, load, stale }: { id: string; name: string; note: string; load: Load; stale: boolean }) {
+  const { gpu } = load;
+  const main = gpu ? gpu.util_pct : load.cpu_pct;
   const facts: [string, string | null][] = [
     [
       "Graphics memory",
@@ -20,15 +71,15 @@ export function MachinePanel({ machine, generatedAt }: { machine: Machine; gener
     ],
     ["Temperature", gpu && gpu.temp_c !== null ? `${Math.round(gpu.temp_c)} °C` : null],
     ["Power draw", gpu && gpu.power_w !== null ? `${Math.round(gpu.power_w)} W` : null],
-    ["Processor", gpu && machine.cpu_pct !== null ? `${Math.round(machine.cpu_pct)}% busy` : null],
-    ["System memory", machine.ram_pct !== null ? `${Math.round(machine.ram_pct)}% full` : null],
+    ["Processor", gpu && load.cpu_pct !== null ? `${Math.round(load.cpu_pct)}% busy` : null],
+    ["System memory", load.ram_pct !== null ? `${Math.round(load.ram_pct)}% full` : null],
   ];
 
   return (
-    <section className="machine" aria-labelledby="machine">
+    <div className="computer">
       <div className="machine-load">
-        <h2 id="machine">{gpu ? gpu.name.replace(/^NVIDIA GeForce /, "") : "The computer"}</h2>
-        <p>{gpu ? "The graphics card doing the running" : "The machine doing the running"}</p>
+        <h2 id={id}>{name}</h2>
+        <p>{note}</p>
         {main === null ? (
           <p className="quiet">No load reading in the last update.</p>
         ) : (
@@ -39,7 +90,7 @@ export function MachinePanel({ machine, generatedAt }: { machine: Machine; gener
             <div
               className="meter"
               role="meter"
-              aria-label={gpu ? "Graphics card load" : "Processor load"}
+              aria-label={`${name}: ${gpu ? "graphics card" : "processor"} load`}
               aria-valuenow={Math.round(main)}
               aria-valuemin={0}
               aria-valuemax={100}
@@ -49,7 +100,7 @@ export function MachinePanel({ machine, generatedAt }: { machine: Machine; gener
           </>
         )}
       </div>
-      <Sparkline history={machine.history} />
+      <Sparkline history={load.history} name={name} />
       <dl className="facts">
         {facts.map(
           ([label, value]) =>
@@ -61,6 +112,6 @@ export function MachinePanel({ machine, generatedAt }: { machine: Machine; gener
             ),
         )}
       </dl>
-    </section>
+    </div>
   );
 }
