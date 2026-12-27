@@ -136,10 +136,31 @@ def load(ws: Workspace, name: str) -> OutsideSet:
                       np.load(path / "oof.npy", mmap_mode="r"), np.load(path / "test.npy", mmap_mode="r"))
 
 
+def use(ws: Workspace, name: str | None) -> dict[str, Any]:
+    """Let the research loop add this set to its own stacks, or stop that with None. A choice of its own, because a
+    set may be registered only to test it, and one that saw its labels would win every comparison on CV."""
+    config = ws.load_config()
+    loop = {k: v for k, v in (config.get("loop") or {}).items() if k != "outside"}
+    if name:
+        load(ws, name)
+        check_spec({"requires": ["external_data"]}, config)
+        loop["outside"] = name
+    config.pop("loop", None)
+    ws.save_config({**config, "loop": loop} if loop else config)
+    return {"outside": name}
+
+
+def in_use(ws: Workspace, config: dict[str, Any]) -> str | None:
+    """The set chosen for the loop, if it is still there and the rules decision still allows it."""
+    name = (config.get("loop") or {}).get("outside")
+    allowed = (config.get("rules") or {}).get("external_data") == "allowed"
+    return name if name and allowed and (_dir(ws, name) / "manifest.json").exists() else None
+
+
 def list_sets(ws: Workspace) -> list[dict[str, Any]]:
-    out = []
+    out, used = [], in_use(ws, ws.load_config())
     for path in sorted((ws.root / "outside" / "sets").glob("*/manifest.json")):
         m = json.loads(path.read_text(encoding="utf-8"))
-        out.append({"name": m["name"], "members": len(m["members"]), "dropped": len(m["dropped"]),
+        out.append({"name": m["name"], "in_use": m["name"] == used, "members": len(m["members"]), "dropped": len(m["dropped"]),
                     "sources": sorted({x["source"] for x in m["members"]}), "best": m["members"][:3]})
     return out

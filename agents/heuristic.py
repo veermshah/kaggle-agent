@@ -318,6 +318,10 @@ class HeuristicAgent:
                Proposal({**base, "method": "stack", "top_k": 60},
                         "A regularized linear meta-model on the members' logits (fit in nested CV) uses many "
                         "correlated members at once and beats a sparse blend.", "stack:linear")]
+        if ctx.outside and ctx.task_type == "binary":
+            out.append(Proposal({**base, "method": "stack", "top_k": 60, "outside": ctx.outside},
+                                f"Other people's published predictions (set {ctx.outside}) make errors our own models "
+                                "do not, so a stack of both beats a stack of ours.", "stack:outside"))
         if rank_metric:
             out.append(Proposal({**base, "method": "hill_climb", "space": "rank", "top_k": 20},
                                 "AUC only depends on ranks, so blending ranks removes calibration differences "

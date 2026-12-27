@@ -95,6 +95,10 @@ def cmd_outside(args):
     ws = _ws(args)
     if args.action == "list":
         return outside.list_sets(ws)
+    if args.action == "use":
+        if not args.name:
+            raise UserError("outside use needs --name (none: the loop stacks our own models only)")
+        return outside.use(ws, None if args.name == "none" else args.name)
     if not args.name or not args.members:
         raise UserError("outside register needs --name and --members FILE.json")
     return outside.register(ws, args.name, Path(args.members), max_corr=args.max_corr)
@@ -798,7 +802,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="cloud sessions only: the human approved this submission in the chat")
 
     sp = add("outside", "published predictions of other people's models, as extra members of a stack")
-    sp.add_argument("action", choices=["register", "list"])
+    sp.add_argument("action", choices=["register", "list", "use"])
     sp.add_argument("--name", help="lowercase name of the set; ensembles refer to it")
     sp.add_argument("--members", help="JSON list of {name, oof, test, source, licence, score}; .npy paths next to it")
     sp.add_argument("--max-corr", type=float, default=0.9995, help="drop members that correlate above this")
@@ -883,6 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
 AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("submit", "approve"), ("rules", "set"),
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
                    ("research", None), ("sandbox-exec", None), ("original", "add"), ("outside", "register"),
+                   ("outside", "use"),
                    ("publish", None),
                    ("notebook", None)}
 

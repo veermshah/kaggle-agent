@@ -504,6 +504,7 @@ workspaces/<slug>/     data, folds, experiments/<id>/{oof,test,holdout}.npy, log
   predictions (binary targets) after checking length, scale, the stated score and near-copies, with source and licence.
   `ensemble --method stack --outside NAME` adds them to a stack. This is external data, so the rules decision must allow
   it. The checks cannot see whether a member was trained on the rows it predicts, so read how a set was made first.
+  `outside use --name NAME` lets the loop add that set to its own stacks (`--name none` stops it).
 
 ## Limitations and next steps
 
