@@ -651,6 +651,43 @@ def cmd_serve(args):
     serve(args.host, args.port)
 
 
+@command("evolve")
+def cmd_evolve(args):
+    """Self-improvement of the research strategy (docs/self-improvement.md)."""
+    from core.settings import workspaces_root
+    from evolution import loop
+    from evolution.archive import Archive
+    from evolution.editor import ClaudeEditor, RandomEditor
+    root = workspaces_root().resolve() / "evolution"
+    archive, home, limits = Archive(root), root / "bench", {"max_hours": args.max_hours, "max_cost": args.max_cost}
+
+    def need(*names):
+        if any(getattr(args, n) is None for n in names):
+            raise UserError(f"evolve {args.action} needs " + " and ".join(f"--{n}" for n in names))
+
+    def editor():
+        return ClaudeEditor(model=args.model) if args.editor == "claude" else RandomEditor(args.seed)
+
+    if args.action == "init":
+        return loop.init(archive, home, args.workers)
+    if args.action == "run":
+        return loop.run(archive, editor(), args.generations, home, args.workers, args.seed, **limits)
+    if args.action == "list":
+        return loop.overview(archive)
+    if args.action == "stop":
+        return loop.stop(archive)
+    if args.action == "rollback":
+        return loop.rollback(archive)
+    if args.action == "editor-test":
+        need("a", "b")
+        return loop.editor_test(archive, args.a, args.b, args.parents, home, args.workers, editor=editor(),
+                                children=args.children, **limits)
+    need("id")
+    if args.action == "show":
+        return loop.show(archive, args.id)
+    return loop.adopt(archive, args.id, home, args.workers)
+
+
 @command("publish")
 def cmd_publish(args):
     from publishing import publisher
@@ -868,6 +905,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-top", type=int)
     sp.add_argument("--yes", action="store_true")
 
+    sp = sub.add_parser("evolve", help="self-improvement of the research strategy (docs/self-improvement.md)")
+    sp.add_argument("action", choices=["init", "run", "list", "show", "editor-test", "adopt", "rollback", "stop"])
+    sp.add_argument("--generations", type=int, default=10, help="run: how many variants to try")
+    sp.add_argument("--editor", choices=["claude", "random"], default="random",
+                    help="who writes the variants; claude uses your Claude plan")
+    sp.add_argument("--model", help="claude editor: model name (default: the CLI's own)")
+    sp.add_argument("--id", type=int, help="show / adopt: variant")
+    sp.add_argument("--a", type=int, help="editor-test: variant whose improve.md is tested")
+    sp.add_argument("--b", type=int, help="editor-test: variant to compare with, usually 0")
+    sp.add_argument("--parents", type=int, default=4, help="editor-test: how many parents, spread over the scores")
+    sp.add_argument("--children", type=int, default=3, help="editor-test: children per parent and side")
+    sp.add_argument("--workers", type=int, default=2, help="benchmark tasks scored at the same time")
+    sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--max-hours", type=float)
+    sp.add_argument("--max-cost", type=float, help="USD, as reported by the claude CLI")
+
     sp = sub.add_parser("dashboard", help="launch the Streamlit dashboard")
     sp.add_argument("--port", type=int, default=8501)
     sp.add_argument("--address", default="127.0.0.1")
@@ -888,7 +941,7 @@ AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("subm
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
                    ("research", None), ("sandbox-exec", None), ("original", "add"), ("outside", "register"),
                    ("outside", "use"),
-                   ("publish", None),
+                   ("publish", None), ("evolve", None),
                    ("notebook", None)}
 
 
@@ -909,7 +962,7 @@ def run(argv: list[str] | None = None) -> tuple[int, dict]:
         return 1, {"ok": False, "command": args.cmd,
                    "error": "This command is reserved for the human operator and is refused for research agents."}
     logging.basicConfig(level=logging.INFO if args.verbose or args.cmd in ("worker", "loop", "resume", "baseline", "research",
-                                                                                  "publish")
+                                                                                  "publish", "evolve")
                         else logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
