@@ -1,0 +1,106 @@
+# Self-improvement (`main.py evolve`)
+
+The agent can improve its own research strategy. The design follows DGM-Hyperagents
+([Zhang et al. 2026](https://arxiv.org/abs/2603.19461)): the part that solves the task and the part that writes the
+next version are one editable unit, and an archive keeps every working version as a possible starting point. No code
+is taken from their repository, whose licence is non-commercial.
+
+[Surina et al. 2026](https://arxiv.org/abs/2612.06167) found that evolved editors do not consistently beat the
+editor they started from. So whether ours got better at improving is measured (`evolve editor-test`), not assumed.
+
+## What a variant is
+
+`workspaces/evolution/variants/<id>/` holds:
+
+| File | Role | Who writes it |
+|---|---|---|
+| `policy.py` | Task agent: `class Policy(HeuristicAgent)`, decides which experiments to run | editor |
+| `improve.md` | Meta agent: the procedure the editor follows to write the next variant | editor |
+| `memory.md` | What the lineage learned: results, causes, failed ideas | editor |
+| `meta.json` | id, parent, generation, editor, sha256 of the three files | the loop only |
+
+The editor may change all three, `improve.md` included. That is the metacognitive part.
+
+## What stays fixed
+
+The evaluator, benchmark tasks, parent selection, budgets, adoption, frozen folds, submissions, rules, credentials
+and permissions are outside a variant and cannot be edited by one. A policy only returns declarative specs, which
+`normalize_spec` validates. It cannot propose `custom:` features, `outside` predictions, or anything that `requires`
+a rule decision. It runs in a child process without secrets, with a time limit, after a static screen.
+
+A variant never goes live by itself. `evolve adopt` is refused for headless agents.
+
+## Benchmark
+
+Each task is a small competition with a hidden test set, built locally: synthetic data from several different
+structures, plus real datasets bundled with scikit-learn. No Kaggle data and no network. Tasks have three splits:
+
+| Split | Used for | What the editor sees |
+|---|---|---|
+| `search` | feedback | every experiment and score |
+| `select` | parent selection and ranking | the mean only |
+| `test` | the adoption decision | nothing |
+
+A replay gives a policy a simulated time budget. Each round it proposes experiments, they run, and the clock advances
+by their training time. The model with the best CV is scored on the hidden test set at 25%, 50% and 100% of the
+budget. Scores are scaled so 0 is a default LightGBM and 1 is a frozen strong reference; the task score is the mean of
+the three. Results are cached by content, so a repeated experiment costs nothing and has the same duration for every
+variant. That makes comparisons paired.
+
+## Loop
+
+    archive = [variant 0: Policy unchanged, starting improve.md]
+    repeat for the given number of generations:
+        parent = sample(archive)           # sigmoid(10 * (score - mean of top 3)) / (1 + children)
+        child  = editor(parent)            # follows parent's improve.md, may rewrite it
+        skip if the screen or a smoke test fails (the reason is kept for the next editor)
+        score on 2 search tasks; stop if clearly worse than the parent
+        score on search + select; add to the archive
+
+Editors: `claude` (a headless Claude Code session that can read the variant and its search results and write only
+those three files) and `random` (small random changes to the policy's constants, no LLM). `random` is the baseline an
+LLM editor has to beat.
+
+`evolve editor-test --a ID --b ID` gives both variants' `improve.md` the same parents and compares the children.
+
+## Adoption
+
+`evolve adopt --id N` runs the `test` split and compares with the current policy, paired by task and seed. It refuses
+unless the bootstrap 95% interval of the difference is above zero. It pins the sha256; a changed file falls back to
+the built-in heuristic. A competition uses the adopted policy with `agent: {type: evolved}` in its settings.
+
+## Interfaces
+
+    # evolution/tasks.py
+    @dataclass(frozen=True) class Task: name: str; split: str; seed: int; budget_seconds: float
+    def tasks(split: str | None = None) -> list[Task]
+    def prepare(task: Task, home: Path) -> Workspace           # idempotent
+
+    # evolution/bench.py
+    @dataclass class Replay: task: str; split: str; score: float; checkpoints: dict[str, float]; experiments: list[dict]; error: str | None
+    def replay(propose: Callable[[ResearchContext, int], list[Proposal]], task: Task, home: Path) -> Replay
+    def evaluate(variant_dir: Path, tasks: list[Task], home: Path, workers: int = 2) -> list[Replay]
+    def compare(a: list[Replay], b: list[Replay], seed: int = 0) -> dict   # {"mean", "low", "high", "n"}: a - b, paired
+
+    # evolution/policy.py
+    FILES = ("policy.py", "improve.md", "memory.md")
+    def screen_policy(path: Path) -> list[str]                 # problems, empty when clean
+    class PolicyProcess: __init__(variant_dir, timeout=60); propose(ctx, n) -> list[Proposal]; close()   # context manager
+    class EvolvedAgent: name = "evolved"; propose(ctx, n)      # the adopted variant, raises if the sha differs
+    def digest(variant_dir: Path) -> str
+
+    # evolution/archive.py
+    class Archive: __init__(root: Path); init() -> int; add(...) -> int; get(id) -> dict; list() -> list[dict]; path(id) -> Path
+    def parent_weights(entries: list[dict]) -> list[float]
+
+    # evolution/editor.py
+    class Editor(Protocol): name: str; def edit(self, child_dir: Path, feedback_dir: Path, generations_left: int) -> dict
+    class RandomEditor, class ClaudeEditor
+
+    # evolution/loop.py
+    def run(archive, editor, generations, home, workers, seed) -> dict
+    def editor_test(archive, a, b, parents, home, workers) -> dict
+    def adopt(archive, variant_id, home, workers) -> dict
+
+State lives in `workspaces/evolution/` (git-ignored). Benchmark competitions use their own `KAGGLE_AGENT_HOME` below
+it, so they never touch the real tracker.
