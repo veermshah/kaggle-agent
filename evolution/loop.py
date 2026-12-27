@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Iterator
+from unittest import mock
 
 from core.proc import PidLock, pid_alive
 from evolution.archive import (FAILED_EVALUATION, FAILED_SCREEN, FAILED_SMOKE, FILES, OK, STOPPED, UNCHANGED,
@@ -38,6 +39,7 @@ MAX_REFUSED = 10
 MAX_EDITOR_FAILURES = 3     # in a row: no login or no quota left, so more tries would not help
 MIN_PAIRS = 6               # six pairs that all point the same way happen by luck 3% of the time
 MIN_TEST_TASKS = 6          # the same, for adoption: a bootstrap over fewer tasks gives intervals that are too narrow
+TEST_SEEDS = (0, 1, 2)      # versions of every test task, so that luck with one draw of the data counts for less
 TEST_TASK_GENERATIONS = 5   # what an editor is told in an editor test, where there is no real countdown
 
 
@@ -99,9 +101,9 @@ def _read_log(path: Path) -> list[dict[str, Any]]:
 
 def _check_benchmark(archive: Archive) -> None:
     """Scores are only comparable on the same tasks, so an archive belongs to the benchmark it was started with."""
-    search, select = _tasks()
+    bench, (search, select) = _module("bench"), _tasks()
     current = {"tasks": [[t.name, t.split, t.seed, t.budget_seconds] for t in (*search, *select)],
-               "version": getattr(_module("bench"), "BENCH_VERSION", None)}
+               "version": bench.BENCH_VERSION, "scale": bench.scale()}
     path = archive.root / "benchmark.json"
     if not path.exists():
         path.write_text(json.dumps(current, indent=1), encoding="utf-8")
@@ -164,10 +166,13 @@ def _file_problems(folder: Path) -> list[str]:
 def smoke_test(folder: Path) -> tuple[str | None, list[str]]:
     """Ask the policy for experiments in a few hand-made situations. Returns the problem (None when it works) and why
     single proposals were refused. A policy that cannot even be started is a variant that does not work."""
+    from agents import heuristic
     from experiments.spec import normalize_spec
     policy_module, situation, refused = _module("policy"), "start", []
     try:
-        with policy_module.PolicyProcess(folder, timeout=SMOKE_SECONDS) as policy:
+        # As in the benchmark: without neural nets, so the verdict is the same on every machine and nobody's GPU is probed.
+        with mock.patch.object(heuristic, "neural_available", lambda: False), \
+                policy_module.PolicyProcess(folder, timeout=SMOKE_SECONDS) as policy:
             for situation, ctx in probe_contexts().items():
                 proposals = policy.propose(ctx, 4)
                 dropped = list(getattr(policy, "dropped", []))
@@ -441,7 +446,7 @@ def _live(archive: Archive) -> tuple[int | None, Path]:
 
 def adopt(archive: Archive, variant_id: int, home: Path, workers: int = 2) -> dict[str, Any]:
     """Put a variant into use if it beats the current policy on tasks nothing else has ever looked at."""
-    tasks = _module("tasks").tasks("test")
+    tasks = _module("tasks").tasks("test", TEST_SEEDS)
     names = {t.name for t in tasks}
     if len(names) < MIN_TEST_TASKS:
         raise LoopError(f"Adoption needs at least {MIN_TEST_TASKS} different test tasks and the benchmark has "

@@ -358,6 +358,13 @@ def normalise(raw: float, scale: dict[str, Any]) -> float:
 
 
 @lru_cache(maxsize=1)
+def scale() -> str:
+    """Changes whenever a score would mean something else: the tasks, what a solution costs, or the reference scores."""
+    here = Path(__file__).parent
+    return hash_files([here / "tasks.py", here / "cost.py", here / "references.json"])
+
+
+@lru_cache(maxsize=1)
 def _references() -> dict[str, Any]:
     return json.loads(REFERENCES.read_text(encoding="utf-8"))
 

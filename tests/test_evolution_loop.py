@@ -66,8 +66,9 @@ def fakes(home, monkeypatch):
     """evolution.{tasks,bench,policy}: a policy's score is the task's base score plus the BONUS in its source."""
     tasks, bench, policy = (ModuleType(f"evolution.{n}") for n in ("tasks", "bench", "policy"))
     everything = [Task(n, s) for s, names in (("search", SEARCH), ("select", SELECT), ("test", TEST)) for n in names]
-    tasks.tasks = lambda split=None: [t for t in everything if split in (None, t.split)]
+    tasks.tasks = lambda split=None, seeds=(0,): [t for t in everything if split in (None, t.split)]
     bench.calls, bench.Replay, bench.offset = [], Replay, {}
+    bench.BENCH_VERSION, bench.scale = 1, lambda: "scale"
 
     def evaluate(variant_dir, todo, home, workers=2):
         assert sorted(p.name for p in Path(variant_dir).iterdir() if p.suffix != ".json") == sorted(arc.FILES)
@@ -349,9 +350,20 @@ def test_a_broken_editor_ends_the_run_without_touching_the_archive(archive, home
     assert "3 times in a row: not logged in" in out["stopped"] and out["cost"] == 6.0 and archive.ids() == [0]
 
 
+def test_the_smoke_test_never_probes_the_gpu(archive, fakes, home, monkeypatch):
+    from agents import heuristic
+    monkeypatch.setattr(heuristic, "neural_available", lambda: pytest.fail("the GPU was probed"))
+    loop.init(archive, home / "bench")
+    assert loop.smoke_test(archive.path(0))[0] is None
+
+
 def test_a_changed_benchmark_needs_a_new_archive(archive, fakes, home):
     loop.init(archive, home / "bench")
-    fakes.tasks.tasks = lambda split=None: [Task("new", split)]
+    fakes.bench.scale = lambda: "other references"
+    with pytest.raises(loop.LoopError, match="benchmark changed"):
+        loop.run(archive, Script(policy_text(0.1)), 1, home / "bench")
+    fakes.bench.scale = lambda: "scale"
+    fakes.tasks.tasks = lambda split=None, seeds=(0,): [Task("new", split)]
     with pytest.raises(loop.LoopError, match="benchmark changed"):
         loop.run(archive, Script(policy_text(0.1)), 1, home / "bench")
 
@@ -603,7 +615,7 @@ def test_adopt_needs_a_clear_win_on_the_test_split(archive, fakes, home):
 def test_adopt_refuses_a_benchmark_with_too_few_test_tasks(archive, fakes, home, monkeypatch):
     loop.run(archive, Script(policy_text(0.1)), 1, home / "bench")
     few = [t for t in fakes.tasks.tasks("test")][:5]
-    monkeypatch.setattr(fakes.tasks, "tasks", lambda split=None: few)
+    monkeypatch.setattr(fakes.tasks, "tasks", lambda split=None, seeds=(0,): few)
     with pytest.raises(loop.LoopError, match="at least 6 different test tasks"):
         loop.adopt(archive, 1, home / "bench")
     assert loop.test_uses(archive) == 0 and fakes.policy.installs == []      # refused before anyone looked
