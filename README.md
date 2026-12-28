@@ -318,6 +318,9 @@ python main.py evolve editor-test --a 7 --b 0 --editor claude       # did it get
 python main.py evolve adopt --id 7                                  # only with a clear win on unseen tasks; rollback undoes it
 ```
 
+It can also write whole models itself, one file at a time, and keep what scores better on the frozen folds:
+`python main.py autoresearch run -c SLUG` ([docs/autoresearch.md](docs/autoresearch.md)).
+
 A version never goes live by itself, and headless sessions cannot run these commands. The Claude editor has no shell and
 no network, and can write only the three files of the new version. A run continues where the last one stopped. Design,
 limits and what stays fixed: [docs/self-improvement.md](docs/self-improvement.md).

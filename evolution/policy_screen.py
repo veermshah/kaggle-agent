@@ -109,13 +109,13 @@ def screen_policy(path: Path) -> list[str]:
         return [f"cannot read {Path(path).name}: {exc.strerror or exc}"]
 
 
-def screen_source(data: bytes) -> tuple[ast.Module | None, list[str]]:
+def screen_source(data: bytes, rules: type[_Screen] | None = None) -> tuple[ast.Module | None, list[str]]:
     """The parsed policy and its problems. The child compiles this very tree, so what was screened is what runs."""
     if len(data) > MAX_POLICY_BYTES:
         return None, [f"larger than {MAX_POLICY_BYTES // 1024} KB"]
     try:
         tree = ast.parse(data.decode("utf-8-sig"))
-        found = _Screen(tree).run()
+        found = (rules or _Screen)(tree).run()
     except (SyntaxError, ValueError) as exc:
         return None, [f"does not parse: {exc}"]
     except (RecursionError, MemoryError):
@@ -136,14 +136,23 @@ def _identifiers(node: ast.AST):
 
 
 class _Screen:
+    """The lists are class attributes, so that the screen for model code (autoresearch/screen.py) can have its own."""
+    modules, from_only, denied, what = MODULES, FROM_ONLY, DENIED_ATTRS, "HeuristicAgent's"
+
     def __init__(self, tree: ast.Module):
+        self.importable = {**{m: names for m, names in self.modules.items() if "." not in m}, **self.from_only}
         self.tree, self.nodes = tree, list(ast.walk(tree))
         self.parent = {child: node for node in self.nodes for child in ast.iter_child_nodes(node)}
         self.found: list[tuple[int, str]] = []
         self.aliases: dict[str, set[str]] = {}      # local name -> modules it may stand for
         self.bound: set[str] = set()                # names the file defines somewhere
-        self.classes = {"HeuristicAgent"} | {n.name for n in self.nodes if isinstance(n, ast.ClassDef)}
-        self.private = {n for n in dir(HeuristicAgent) if n.startswith("_") and not n.startswith("__")}
+        self.classes = {n.name for n in self.nodes if isinstance(n, ast.ClassDef)}
+        self.private: set[str] = set()
+        self._base()
+
+    def _base(self) -> None:
+        self.classes.add("HeuristicAgent")
+        self.private |= {n for n in dir(HeuristicAgent) if n.startswith("_") and not n.startswith("__")}
 
     def say(self, node: ast.AST, text: str) -> None:
         self.found.append((getattr(node, "lineno", 0), text))
@@ -190,17 +199,17 @@ class _Screen:
             self.say(node, "imports belong at the top of the file")     # in a class body they become attributes
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.name not in MODULES or "." in a.name:
-                    hint = f"; use `from {a.name} import ...`" if a.name in FROM_ONLY else ""
+                if a.name not in self.modules or "." in a.name:
+                    hint = f"; use `from {a.name} import ...`" if a.name in self.from_only else ""
                     self.say(node, f"import of {a.name!r} not allowed{hint}")
                 self.aliases.setdefault(a.asname or a.name.split(".")[0], set()).add(a.name)
             return
         module = node.module or ""
-        if node.level or module not in IMPORTABLE:
+        if node.level or module not in self.importable:
             self.say(node, f"import from {'.' * node.level + module!r} not allowed")
             return
         for a in node.names:
-            if a.name not in IMPORTABLE[module]:
+            if a.name not in self.importable[module]:
                 self.say(node, f"import of {a.name!r} from {module!r} not allowed")
             self.bound.add(a.asname or a.name)
 
@@ -237,11 +246,11 @@ class _Screen:
         if modules:
             for module in modules:
                 self._module_attribute(node, module)
-        elif node.attr in DENIED_ATTRS:
+        elif node.attr in self.denied:
             self.say(node, f"attribute {node.attr!r} not allowed")
         elif node.attr.startswith("_") and not node.attr.startswith("__") and node.attr not in NAMEDTUPLE \
                 and not (node.attr in self.private and self._own(node.value)):
-            self.say(node, f"private attribute {node.attr!r}: only on self or a class, and only HeuristicAgent's or "
+            self.say(node, f"private attribute {node.attr!r}: only on self or a class, and only {self.what} or "
                            "one defined in this file")
 
     def _own(self, node: ast.expr) -> bool:
@@ -254,11 +263,11 @@ class _Screen:
         inner = f"{module}.{node.attr}"
         if not isinstance(node.ctx, ast.Load):
             self.say(node, f"assigning to {inner} not allowed")
-        elif inner in MODULES:
+        elif inner in self.modules:
             use = self.parent.get(node)
             if not (isinstance(use, ast.Attribute) and use.value is node):
                 self.say(node, f"module {inner!r} may only be used as {inner}.<name>")
-        elif node.attr not in MODULES.get(module, ()):
+        elif node.attr not in self.modules.get(module, ()):
             self.say(node, f"{inner} not allowed")
 
     def _modules(self, node: ast.expr) -> set[str]:
@@ -266,7 +275,7 @@ class _Screen:
         if isinstance(node, ast.Name):
             return self.aliases.get(node.id, set())
         if isinstance(node, ast.Attribute):
-            return {f"{m}.{node.attr}" for m in self._modules(node.value)} & MODULES.keys()
+            return {f"{m}.{node.attr}" for m in self._modules(node.value)} & self.modules.keys()
         return set()
 
     def _entry(self) -> None:

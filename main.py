@@ -689,6 +689,31 @@ def cmd_evolve(args):
     return loop.adopt(archive, args.id, home, args.workers)
 
 
+@command("autoresearch")
+def cmd_autoresearch(args):
+    """An agent rewrites one model file; the harness scores it and keeps real gains (docs/autoresearch.md)."""
+    from autoresearch import loop
+    from autoresearch.runner import Options, default_threads
+    ws = _ws(args)
+    if args.action == "status":
+        return loop.status(ws, args.limit)
+    if args.action == "stop":
+        return loop.stop(ws)
+    if args.action == "approve":
+        meta = loop.approvable(ws, args.id)
+        if not sys.stdin.isatty():
+            raise UserError(f"Approving model code requires an interactive terminal (a human). Read {meta['file']}, then run "
+                            "this command yourself in a terminal.")
+        _type_to_confirm(f"About to let {meta['file']} (CV {meta['cv_score']}) join ensembles and submissions.",
+                         "attempt number", str(meta["id"]))
+        return loop.approve(ws, _tracker(), meta["id"])
+    options = Options(seconds=args.seconds, threads=args.threads or default_threads(), gpu=args.gpu,
+                      objective=args.objective, base=args.base_exp)
+    loop.check_base(ws, _tracker(), args.base_exp)
+    return loop.run(ws, options, None if args.continuous else args.attempts, model=args.model, max_hours=args.max_hours,
+                    max_cost=args.max_cost, daily_cost=args.daily_cost)
+
+
 @command("publish")
 def cmd_publish(args):
     from publishing import publisher
@@ -925,6 +950,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--max-hours", type=float)
     sp.add_argument("--max-cost", type=float, help="USD, as reported by the claude CLI")
 
+    sp = add("autoresearch", "an agent rewrites one model file and keeps what scores better (docs/autoresearch.md)")
+    sp.add_argument("action", choices=["run", "status", "approve", "stop"])
+    sp.add_argument("--attempts", type=int, default=10, help="run: how many experiments to make")
+    sp.add_argument("--continuous", action="store_true", help="run: go on until `autoresearch stop`")
+    sp.add_argument("--seconds", type=float, default=300, help="run: training time per fold")
+    sp.add_argument("--threads", type=int, help="run: CPU threads (default: a quarter of the machine)")
+    sp.add_argument("--gpu", action="store_true", help="run: let the pipeline use the GPU")
+    sp.add_argument("--objective", choices=["solo", "blend"], default="solo",
+                    help="run: judge the model alone, or what it adds to --base-exp")
+    sp.add_argument("--base-exp", type=int, help="run: experiment to blend with, usually the best ensemble")
+    sp.add_argument("--model", help="run: model name for the claude CLI")
+    sp.add_argument("--max-hours", type=float)
+    sp.add_argument("--max-cost", type=float, help="run: USD, as reported by the claude CLI")
+    sp.add_argument("--daily-cost", type=float, default=10.0, help="run --continuous: USD in any 24 hours")
+    sp.add_argument("--id", type=int, help="approve: attempt (default: the best one)")
+    sp.add_argument("--limit", type=int, default=20)
+
     sp = sub.add_parser("dashboard", help="launch the Streamlit dashboard")
     sp.add_argument("--port", type=int, default=8501)
     sp.add_argument("--address", default="127.0.0.1")
@@ -945,7 +987,7 @@ AGENT_FORBIDDEN = {("features", "approve"), ("features", "auto-approve"), ("subm
                    ("autosubmit", None), ("validation", "reset"), ("cleanup", None), ("start", None),
                    ("research", None), ("sandbox-exec", None), ("original", "add"), ("outside", "register"),
                    ("outside", "use"),
-                   ("publish", None), ("evolve", None),
+                   ("publish", None), ("evolve", None), ("autoresearch", None),
                    ("notebook", None)}
 
 
@@ -966,7 +1008,7 @@ def run(argv: list[str] | None = None) -> tuple[int, dict]:
         return 1, {"ok": False, "command": args.cmd,
                    "error": "This command is reserved for the human operator and is refused for research agents."}
     logging.basicConfig(level=logging.INFO if args.verbose or args.cmd in ("worker", "loop", "resume", "baseline", "research",
-                                                                                  "publish", "evolve")
+                                                                                  "publish", "evolve", "autoresearch")
                         else logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:

@@ -294,12 +294,12 @@ def _experiment(comp: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
     note = None
     # What a solver or notebook does is the user's own code and notes, so it stays private even afterwards.
     # Retries quote errors.
-    if comp["public"]["status"] == "finished" and e["kind"] not in EXTERNAL_KINDS \
+    if comp["public"]["status"] == "finished" and e["kind"] not in (*EXTERNAL_KINDS, "pipeline") \
             and not (e["arm"] or "").startswith("retry"):
         note = safe_note(e["hypothesis"], _private_words(comp["config"], spec, e["params"]))
     return {
         "id": e["id"], "competition": comp["public"]["slug"], "model": key,
-        "kind": "train" if e["kind"] in EXTERNAL_KINDS else e["kind"],     # the contract's three kinds
+        "kind": e["kind"] if e["kind"] in ("tune", "ensemble") else "train",     # the contract's three kinds
         "model_label": model_label(key), "status": e["status"],
         "cv": _num(e["cv_score"]) if e["status"] == "succeeded" else None,
         "new_best": e["id"] in comp["new_best"], "seconds": _num(e["train_seconds"], 1),

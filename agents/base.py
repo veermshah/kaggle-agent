@@ -105,7 +105,7 @@ def build_context(ws: Workspace, tracker: Tracker) -> ResearchContext:
     metric = get_metric(config["metric"])
     loop = loop_settings(config)
     rows = [e for e in tracker.list_experiments(ws.slug, validation_version=validation["version"])
-            if e["kind"] not in EXTERNAL_KINDS]
+            if e["kind"] not in (*EXTERNAL_KINDS, "pipeline")]     # a strategy cannot build on code
     best_so_far, best_row = None, None
     experiments = []
     for e in sorted(rows, key=lambda r: (r["finished_at"] or "9999", r["id"])):
