@@ -29,6 +29,7 @@ BLOCKED = ("subprocess.", "socket.", "os.system", "os.exec", "os.spawn", "os.pos
            "winreg.DeleteKey", "_winapi.CreateProcess", "_winapi.CreateJunction", "pickle.find_class")
 CHANGES = ("os.remove", "os.rename", "os.rmdir", "os.mkdir", "os.truncate")
 CODE = (".py", ".pyc", ".pyd", ".so", ".dll")
+WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 HARDWARE = ("/sys/fs/cgroup/", "/sys/devices/system/cpu/", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat")     # Linux
 
 
@@ -60,25 +61,25 @@ def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
 
 def harden(work: Path, repo: Path) -> None:
     """Refuse processes, sockets, and files outside the work folder and the installed libraries."""
-    normcase, realpath, fspath, sep = os.path.normcase, os.path.realpath, os.fspath, os.sep
+    normcase, realpath, sep = os.path.normcase, os.path.realpath, os.sep
     packages = [p for p in sys.path if os.path.basename(p) in ("site-packages", "dist-packages")]   # also the per-user one
     libraries = tuple({normcase(realpath(p)).rstrip(sep) + sep for p in (sys.prefix, sys.base_prefix, *packages)})
     own, code = normcase(realpath(work)).rstrip(sep) + sep, normcase(realpath(repo)).rstrip(sep) + sep
     null = {"nul", normcase(os.devnull), normcase("\\\\.\\nul")}
 
     def place(path: Any) -> str:
-        return normcase(realpath(fspath(path)))
+        return normcase(realpath(os.fsdecode(path)))
 
     def hook(event: str, args: tuple) -> None:
         if event == "open":
             path, mode, flags = args
             if isinstance(path, int):
                 return
-            text = os.fsdecode(path) if isinstance(path, bytes) else fspath(path)
+            text = os.fsdecode(path)
             if normcase(text) in null:
                 return
             where = place(text)
-            reading = not flags & (os.O_WRONLY | os.O_RDWR) if mode is None else not set(mode) & set("wax+")
+            reading = not flags & WRITING if mode is None else not set(mode) & set("wax+")
             if where.startswith(own) or (reading and (where.startswith((*libraries, *HARDWARE))
                                                       or (where.startswith(code) and where.endswith(CODE)))):
                 return
@@ -93,6 +94,14 @@ def harden(work: Path, repo: Path) -> None:
         elif event.startswith(BLOCKED):
             raise PermissionError(f"a pipeline may not use {event}")
 
+    def refuse(*args: Any) -> None:
+        raise PermissionError("a pipeline may not start processes")
+
+    try:            # Linux: joblib and multiprocessing start workers with this, and no event is raised
+        import _posixsubprocess
+        _posixsubprocess.fork_exec = refuse
+    except ImportError:
+        pass
     sys.addaudithook(hook)
 
 

@@ -243,6 +243,8 @@ def test_the_child_holds_when_the_screen_is_bypassed(make_comp, tmp_path):
         "write": f"open({str(tmp_path / 'out.txt')!r}, 'w')", "run": "subprocess.Popen(['whoami'])",
         "shell": "os.system('whoami')", "net": "socket.create_connection(('127.0.0.1', 9))",
         "delete": f"os.remove({str(secret)!r})"}
+    if sys.platform != "win32":
+        tries["worker"] = "from joblib import Parallel, delayed; Parallel(2, backend='loky')([delayed(abs)(1)] * 2)"
     work = tmp_path / "work"
     work.mkdir()
     script = ("import os, sys, socket, subprocess\nfrom pathlib import Path\nfrom autoresearch.child import harden\n"
