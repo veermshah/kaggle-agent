@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     competition_id TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
-    kind TEXT NOT NULL,                 -- train | tune | ensemble | solver | notebook
+    kind TEXT NOT NULL,                 -- train | tune | ensemble | solver | notebook | pipeline
     status TEXT NOT NULL,               -- queued | running | succeeded | failed | timeout | cancelled | blocked
     hypothesis TEXT NOT NULL,
     arm TEXT,                           -- research arm (strategy bookkeeping)

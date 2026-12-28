@@ -140,4 +140,6 @@ not rephrase a command to dodge that prompt.
   are always private: never upload one another way. Give `--cv-score` only a score you really measured, and declare with
   `--requires` what the user's own datasets contain.
 - **Autosubmit, rule decisions, approving feature code, validation reset, cleanup.** Ask first, every time.
+- **Approving an autoresearch pipeline** (`autoresearch approve`) lets self-written code into ensembles and submissions. Only
+  the user can, in a terminal of their own.
 - Never join competitions or accept rules for the user; that happens on kaggle.com.

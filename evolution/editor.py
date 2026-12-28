@@ -95,16 +95,16 @@ class Editor(Protocol):
     def edit(self, child_dir: Path, feedback_dir: Path, generations_left: int) -> dict[str, Any]: ...
 
 
-def snapshot(child_dir: Path) -> dict[str, bytes]:
-    return {name: (child_dir / name).read_bytes() for name in FILES}
+def snapshot(child_dir: Path, files: tuple[str, ...] = FILES) -> dict[str, bytes]:
+    return {name: (child_dir / name).read_bytes() for name in files}
 
 
 def settle(child_dir: Path, before: dict[str, bytes]) -> dict[str, list[str]]:
-    """Throw away everything but the three files, and put back one that was deleted or replaced by something else."""
+    """Throw away everything but the files of `before`, and put back one that was deleted or replaced by something else."""
     discarded = []
     for path in sorted(child_dir.iterdir()):
         link = path.is_symlink()
-        if path.name in FILES and path.is_file() and not link:
+        if path.name in before and path.is_file() and not link:
             continue
         discarded.append(path.name)
         shutil.rmtree(path, ignore_errors=True) if path.is_dir() and not link else path.unlink()
@@ -134,6 +134,7 @@ class ClaudeEditor:
     directories and ignores settings files; --safe-mode leaves out CLAUDE.md, hooks, plugins and skills, which would
     otherwise change what an editor does from one machine to the next. Edit rules cover the Write tool too."""
     name = "claude"
+    files, sources = FILES, SOURCES
 
     def __init__(self, model: str | None = None, timeout: float = 1800, session_cost: float = 5.0,
                  command: list[str] | None = None):
@@ -150,7 +151,7 @@ class ClaudeEditor:
             raise EditorError("The `claude` CLI was not found on PATH. Install Claude Code first.")
         cmd = [exe, "-p", "--permission-mode", "dontAsk", "--restricted", "--safe-mode", "--strict-mcp-config",
                "--no-session-persistence", "--output-format", "json", "--max-budget-usd", f"{self.cost_cap():.2f}",
-               "--tools", ",".join(TOOLS), "--allowedTools", *(f"Edit(./{name})" for name in FILES),
+               "--tools", ",".join(TOOLS), "--allowedTools", *(f"Edit(./{name})" for name in self.files),
                "--disallowedTools", *DENIED_TOOLS, "--add-dir", str(feedback_dir.resolve())]
         return cmd + (["--model", self.model] if self.model else [])
 
@@ -161,11 +162,11 @@ class ClaudeEditor:
                             improve=(child_dir / "improve.md").read_text(encoding="utf-8"))
 
     def edit(self, child_dir: Path, feedback_dir: Path, generations_left: int) -> dict[str, Any]:
-        for source in SOURCES:
+        for source in self.sources:
             target = feedback_dir / "source" / source
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(PROJECT_ROOT / source, target)
-        before = snapshot(child_dir)
+        before = snapshot(child_dir, self.files)
         cmd = list(self.command) if self.command else self.argv(feedback_dir)
         # The prompt goes through stdin: improve.md can outgrow the length limit of a Windows command line.
         status, stdout, stderr = self._session(cmd, child_dir, self.prompt(child_dir, feedback_dir, generations_left))

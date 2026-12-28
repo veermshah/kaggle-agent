@@ -9,7 +9,7 @@ FAMILY_LABELS = {
     "extratrees": "Extra trees", "ensemble": "Ensemble", "realmlp": "RealMLP neural net", "tabm": "TabM neural net",
     "gentf": "GenTF generative transformer", "gpt2row": "GPT-2 row reader",
     "glmboost": "GLMBoost", "tabicl": "TabICL", "tabpfn": "TabPFN",
-    "solver": "Solver", "notebook": "Kaggle notebook",
+    "solver": "Solver", "notebook": "Kaggle notebook", "pipeline": "Self-written model",
 }
 
 # name -> (label, explanation)
@@ -87,7 +87,7 @@ def in_sentence(key: str) -> str:
     label = model_label(key)
     if key == "notebook":
         return "a Kaggle notebook"
-    if key in ("linear", "rf", "ensemble", "solver", "other"):
+    if key in ("linear", "rf", "ensemble", "solver", "pipeline", "other"):
         label = label.lower()
         return ("an " if label[0] in "aeiou" else "a ") + label
     return "an extra trees model" if key == "extratrees" else label
@@ -100,7 +100,7 @@ def _bare(key: str) -> str:
 
 def with_article(key: str) -> str:
     """'a CatBoost model', 'an XGBoost model', 'a linear model'."""
-    if key in ("linear", "rf", "extratrees", "ensemble", "solver", "notebook", "other"):
+    if key in ("linear", "rf", "extratrees", "ensemble", "solver", "notebook", "pipeline", "other"):
         return in_sentence(key)
     if key in ("realmlp", "tabm", "gentf", "gpt2row"):
         return f"a {model_label(key)}"

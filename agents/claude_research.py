@@ -31,7 +31,8 @@ from tracking.db import Tracker, utcnow
 log = logging.getLogger("kaggle_agent.research")
 
 DENIED_SUBCOMMANDS = ("features approve", "features auto-approve", "submit approve", "rules set", "autosubmit",
-                      "validation reset", "cleanup", "start", "stop", "sandbox-exec", "research", "notebook", "evolve")
+                      "validation reset", "cleanup", "start", "stop", "sandbox-exec", "research", "notebook", "evolve",
+                      "autoresearch")
 
 BRIEF = """You are the autonomous research lead for the Kaggle competition `{slug}` ({title}).
 Goal: maximise the local cross-validation {metric} ({direction}). A scheduler daemon runs queued experiments on

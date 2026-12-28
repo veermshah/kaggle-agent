@@ -301,12 +301,12 @@ def _generation(archive: Archive, editor: Editor, left: int, home: Path, workers
             "summary": str(info.get("summary") or "")[:500]}
 
 
-def _spent_today(archive: Archive) -> float:
+def _spent_today(log_file: Path) -> float:
     """What the last 24 hours cost, read from the log so that a restart does not start a new allowance. A session that
     died without reporting its cost counts as the most it was allowed to spend."""
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     return sum(float(r["cost"] if r.get("cost") is not None else r.get("cost_bound") or 0.0)
-               for r in _read_log(archive.root / "log.jsonl") if datetime.fromisoformat(r["at"]) >= since)
+               for r in _read_log(log_file) if datetime.fromisoformat(r["at"]) >= since)
 
 
 def _pause(stop: Path, budget: _Budget, done: Callable[[], bool]) -> None:
@@ -322,22 +322,22 @@ def run(archive: Archive, editor: Editor, generations: int | None, home: Path, w
     state. A continuous run pauses at `daily_cost` and after editor failures; it never adopts anything itself."""
     continuous = generations is None
     done: list[dict[str, Any]] = []
-    stop, failures, reason = archive.root / "STOP", 0, "all generations done"
+    stop, history, failures, reason = archive.root / "STOP", archive.root / "log.jsonl", 0, "all generations done"
     with _exclusive(archive):
         stop.unlink(missing_ok=True)
         budget = _Budget(max_hours, max_cost)
         try:
             _ensure_start(archive, home, workers)
             while continuous or len(done) < generations:
-                if continuous and _spent_today(archive) >= daily_cost:
-                    log.info("%.2f USD used in the last 24 hours: waiting", _spent_today(archive))
-                    _pause(stop, budget, lambda: _spent_today(archive) < daily_cost)
+                if continuous and _spent_today(history) >= daily_cost:
+                    log.info("%.2f USD used in the last 24 hours: waiting", _spent_today(history))
+                    _pause(stop, budget, lambda: _spent_today(history) < daily_cost)
                 if stop.exists() or budget.reached():
                     reason = budget.reached() or "STOP file"
                     break
                 left = TEST_TASK_GENERATIONS if continuous else generations - len(done)
                 record = _generation(archive, editor, left, home, workers, seed, budget)
-                done.append(_append(archive.root / "log.jsonl", record))
+                done.append(_append(history, record))
                 log.info("variant %s from %s: %s %s", record["id"], record["parent"], record["status"],
                          "" if record.get("score") is None else
                          f"{record['score']:.4f} (parent {record['parent_score']:.4f})")
