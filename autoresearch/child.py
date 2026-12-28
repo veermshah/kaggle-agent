@@ -108,6 +108,7 @@ def harden(work: Path, repo: Path) -> None:
 def preload(source: str) -> None:
     """Import the libraries a pipeline names before files are refused: some read their settings from odd places."""
     import importlib
+    os.environ["TORCH_DISABLE_NATIVE_JIT"] = "1"        # on Linux torch compiles some operations by starting a program
     for name in ("sklearn.ensemble", "lightgbm", "xgboost", "catboost", "torch"):
         if name.partition(".")[0] in source:
             importlib.import_module(name)
@@ -168,13 +169,21 @@ def run(work: Path) -> dict[str, Any]:
     return {"ok": True, "seconds": round(seconds, 1)}
 
 
+def explain(exc: BaseException) -> str:
+    """The end of the traceback and the pipeline's own lines, however deep in a library it failed."""
+    report = traceback.TracebackException.from_exception(exc)
+    last = len(report.stack) - 5
+    report.stack = traceback.StackSummary.from_list(
+        [f for i, f in enumerate(report.stack) if i >= last or f.filename == FILENAME])
+    return "".join(report.format())[-3000:]
+
+
 def main() -> None:
     work = Path(sys.argv[1]).resolve()
     try:
         out = run(work)
     except BaseException as exc:
-        trace = "".join(traceback.format_exception(exc, limit=-5))
-        out = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:800]}", "trace": trace[-3000:]}
+        out = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:800]}", "trace": explain(exc)}
     (work / "reply.json").write_text(json.dumps(out), encoding="utf-8")
     sys.stderr.flush()
     os._exit(0 if out["ok"] else 1)     # no exit handlers of the libraries, which would run into the hook

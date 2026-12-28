@@ -1,5 +1,6 @@
 """Autoresearch: the screen, the isolated child, the keep rule, the loop and the approval gate."""
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 import main
 from agents.base import build_context
 from autoresearch import loop
+from autoresearch.child import preload
 from autoresearch.editor import PipelineEditor
 from autoresearch.loop import START, Lab, ResearchError
 from autoresearch.runner import Options, PipelineError, _scored, _write_fold, blend, decide, evaluate, run_fold, verdict
@@ -130,6 +132,19 @@ def test_the_first_pipeline_runs_on_other_targets(kind, make_comp, tmp_path):
 def test_bad_answers_become_errors_the_editor_can_use(code, message, make_comp, tmp_path):
     with pytest.raises(PipelineError, match=message):
         evaluate(load_context(make_comp("binary")), body(code), tmp_path / "w", FAST)
+
+
+def test_an_error_deep_in_a_library_names_the_line_of_the_pipeline(make_comp, tmp_path):
+    code = MEAN.replace("return ", "LogisticRegression().fit(np.full((len(data.X), 1), np.nan), data.y)\n    return ", 1)
+    with pytest.raises(PipelineError, match=r'(?s)NaN.*<pipeline.py>", line \d+, in fit_predict'):
+        run_fold(load_context(make_comp("binary")), code.encode(), tmp_path / "w", 0, FAST)
+
+
+def test_torch_compiles_nothing_on_the_fly(monkeypatch):
+    """On Linux that starts a process, which the hook refuses: backward() failed on a DGX Spark."""
+    monkeypatch.setenv("TORCH_DISABLE_NATIVE_JIT", "0")
+    preload("import torch")
+    assert os.environ["TORCH_DISABLE_NATIVE_JIT"] == "1"
 
 
 def test_a_neural_net_trains(make_comp, tmp_path):
