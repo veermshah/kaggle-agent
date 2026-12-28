@@ -64,8 +64,16 @@ class PidLock:
         return False
 
     def release(self) -> None:
-        if self.held and self.owner() in (os.getpid(), None):
-            self.path.unlink(missing_ok=True)
+        """On Windows the file cannot be deleted while another daemon reads it to see who the owner is, so try again."""
+        for wait in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                if self.held and self.owner() in (os.getpid(), None):
+                    self.path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
         self.held = False
 
     def __enter__(self):

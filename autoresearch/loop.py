@@ -20,6 +20,7 @@ from autoresearch.editor import FILES, PipelineEditor
 from autoresearch.runner import Options, PipelineError, blend, evaluate, verdict
 from autoresearch.screen import screen_model
 from core.proc import PidLock, pid_alive
+from core.settings import workspaces_root
 from core.workspace import Workspace
 from evaluation.validation import fold_ids
 from evolution.editor import EditorError, settle, snapshot
@@ -33,6 +34,7 @@ MAX_FAILURES = 3
 REPAIRS = 1                 # a crash is usually a typo, and the idea deserves a run
 SHOWN = 60                  # attempts in the table an editor reads
 PROFILE_CHARS = 24_000
+GPU_POLL = 5.0
 
 
 class ResearchError(RuntimeError):
@@ -95,6 +97,21 @@ def _exclusive(lab: Lab) -> Iterator[None]:
         lock.release()
 
 
+@contextmanager
+def _gpu(lab: Lab, options: Options) -> Iterator[None]:
+    """One program at a time on the GPU: the lock is the one the daemons use."""
+    lock = PidLock(workspaces_root() / ".gpu.lock")
+    if options.gpu:
+        while not lock.acquire():
+            if (lab.root / "STOP").exists():
+                raise KeyboardInterrupt
+            time.sleep(GPU_POLL)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _judged(ctx: CVContext, out: dict[str, Any], options: Options) -> dict[str, Any]:
     """The numbers of a finished run. `judged` holds the fold scores that decide."""
     result, scores = out["result"], {"fold_scores": out["fold_scores"], "seconds": out["seconds"]}
@@ -116,8 +133,12 @@ def _start(lab: Lab, ctx: CVContext, options: Options) -> None:
         kept = lab.settings
         if kept["validation"] != ctx.validation_version:
             raise ResearchError(f"The validation folds changed, so earlier scores do not compare. Move {lab.root} away")
-        if kept["options"] != asdict(options):
-            raise ResearchError(f"This research was started with {kept['options']}. Use the same options, or move "
+        changed = {k for k, v in asdict(options).items() if kept["options"].get(k) != v}
+        if changed <= {"gpu", "threads"}:       # where it runs, not what is measured
+            (lab.root / "settings.json").write_text(json.dumps({**kept, "options": asdict(options)}, indent=1),
+                                                    encoding="utf-8")
+        else:
+            raise ResearchError(f"This research was started with {kept['options']}. Use the same options (--gpu and --threads may change), or move "
                                 f"{lab.root} away to start again")
         return
     if len(fold_ids(ctx.folds)) < 3:
@@ -135,7 +156,8 @@ def _start(lab: Lab, ctx: CVContext, options: Options) -> None:
     problems = screen_model(source)[1]
     if problems:
         raise ResearchError(f"The first pipeline does not pass the screen: {problems}")
-    out = evaluate(ctx, source, lab.root / "work" / "fold", options)
+    with _gpu(lab, options):
+        out = evaluate(ctx, source, lab.root / "work" / "fold", options)
     lab.add(source, out["result"], status="start", summary="The first pipeline", parent=None,
             **_judged(ctx, out, options))
 
@@ -210,8 +232,9 @@ def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Op
             error = "refused by the screen: " + "; ".join(problems)
             continue
         try:
-            out = evaluate(ctx, source, lab.root / "work" / "fold", options, None if options.objective == "blend"
-                           else best["judged"])
+            with _gpu(lab, options):
+                out = evaluate(ctx, source, lab.root / "work" / "fold", options, None if options.objective == "blend"
+                               else best["judged"])
             break
         except PipelineError as exc:
             error = str(exc)

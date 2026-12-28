@@ -330,6 +330,37 @@ def test_editor_failures_and_limits_end_a_run(lab):
     assert loop.stop(lab.ws)["running"] is False
 
 
+def test_the_gpu_is_shared_with_the_daemons(lab, monkeypatch):
+    from core.proc import PidLock
+    from core.settings import workspaces_root
+    path, seen = workspaces_root() / ".gpu.lock", []
+    real = loop.evaluate
+    monkeypatch.setattr("autoresearch.loop.evaluate", lambda *a: seen.append(path.exists()) or real(*a))
+    loop.run(lab.ws, FAST, 0, editor=Script())
+    loop.run(lab.ws, Options(seconds=60, threads=2, gpu=True), 1, editor=Script(LINEAR))    # may change later
+    assert seen == [False, True] and not path.exists() and lab.settings["options"]["gpu"]
+    monkeypatch.setattr("autoresearch.loop.GPU_POLL", 0.01)
+    monkeypatch.setattr(PidLock, "acquire", lambda self: False if self.path == path else True)
+    monkeypatch.setattr("autoresearch.loop.time.sleep", lambda s: (lab.root / "STOP").write_text("x"))
+    with pytest.raises(KeyboardInterrupt), loop._gpu(lab, Options(gpu=True)):
+        pass
+
+
+def test_a_lock_that_someone_reads_is_released_a_moment_later(tmp_path, monkeypatch):
+    from core.proc import PidLock
+    lock, real, tries = PidLock(tmp_path / "x.lock"), Path.unlink, []
+
+    def unlink(self, missing_ok=False):
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError(32, "in use")
+        real(self, missing_ok=missing_ok)
+    assert lock.acquire()
+    monkeypatch.setattr(Path, "unlink", unlink)
+    lock.release()
+    assert len(tries) == 3 and not lock.path.exists() and not lock.held
+
+
 def test_an_interrupted_attempt_is_paid_for_and_remembered(lab, monkeypatch):
     loop.run(lab.ws, FAST, 0, editor=Script())
 
