@@ -78,6 +78,19 @@ def _check_paths(self: Any, args: tuple, kwargs: dict) -> None:
            and (not k.startswith("_") or k in ("_other_params", "_init_params"))})
 
 
+def limit_gpu(gb: float) -> None:
+    """For a GPU that uses the machine's memory. PyTorch then fails above the limit; CatBoost, which takes nearly all the
+    free memory at once, takes less."""
+    import torch
+    share = min(1.0, gb * 2**30 / torch.cuda.get_device_properties(0).total_memory)
+    torch.cuda.set_per_process_memory_fraction(share)
+
+    def limit(self: Any, args: tuple, kwargs: dict) -> None:
+        self.set_params(gpu_ram_part=min(share, self.get_params().get("gpu_ram_part") or share))
+    if "catboost" in sys.modules:
+        _wrap(sys.modules["catboost"].CatBoost, "_fit", limit)
+
+
 def install() -> None:
     """Wrap what is imported by now. Runs before the pipeline's code does."""
     pandas = sys.modules["pandas"]

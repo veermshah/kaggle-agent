@@ -144,6 +144,8 @@ def run(work: Path) -> dict[str, Any]:
         sys.modules["torch"].manual_seed(info["seed"])
         sys.modules["torch"].set_num_threads(info["threads"])
     guards.install()
+    if "AUTORESEARCH_GPU_GB" in os.environ and {"torch", "catboost"} & set(sys.modules):       # from host.py
+        guards.limit_gpu(float(os.environ["AUTORESEARCH_GPU_GB"]))
     harden(work, repo)
     started = time.monotonic()
     exec(compile(tree, FILENAME, "exec", dont_inherit=True), space)

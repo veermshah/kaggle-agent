@@ -71,7 +71,7 @@ class Policy:
         return None
 
 
-def _others_gpu(session: int) -> int:
+def others_gpu(session: int) -> int:
     """GPU use of the busiest program outside our job. Unknown counts as busy: better to wait than to get in the way."""
     try:
         out = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=30)
@@ -109,7 +109,7 @@ def main() -> int:
             log.write(f"[guard {time.strftime('%Y-%m-%d %H:%M:%S')}] {text}\n".encode())
 
         if not args.cpu_only:
-            while _others_gpu(-1) >= policy.gpu_percent:
+            while others_gpu(-1) >= policy.gpu_percent:
                 say("the GPU is in use; waiting to start")
                 time.sleep(max(args.every, 60.0))
         job = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -131,7 +131,7 @@ def main() -> int:
         stopped = False
         while job.poll() is None:
             time.sleep(args.every)
-            others = 0 if args.cpu_only else _others_gpu(job.pid)
+            others = 0 if args.cpu_only else others_gpu(job.pid)
             with open("/proc/meminfo", encoding="ascii") as f:
                 free = parse_available_gb(f.read())
             action = None if stopped else policy.decide(time.time(), others, free)

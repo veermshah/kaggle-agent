@@ -22,12 +22,12 @@ EVERY, AFTER_FAILURE, TIMEOUT = 60.0, 300.0, 20.0
 FRESH = 300.0            # an older reading no longer says what the machine is doing
 TARGET = re.compile(r"(?:[A-Za-z0-9_][\w.\-]*@)?[A-Za-z0-9][\w.\-]*")   # never starts with "-", so never an ssh option
 
-# Our long jobs there run under scripts/spark_guard.py. The brackets keep pgrep from finding this very command.
+# Our long jobs there run under scripts/spark_guard.py, and autoresearch folds under autoresearch/host.py. The brackets keep pgrep from finding this very command.
 PROBE = """nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
 --format=csv,noheader,nounits 2>/dev/null | head -n 1 | sed 's/^/gpu /'
 head -n 1 /proc/stat; sleep 1; head -n 1 /proc/stat
 awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{print "mem", t, a}' /proc/meminfo
-if pgrep -f '[s]park_guard[.]py' >/dev/null; then echo agent 1; else echo agent 0; fi"""
+if pgrep -f '[s]park_guard[.]py|[a]utoresearch[.](host|child)' >/dev/null; then echo agent 1; else echo agent 0; fi"""
 
 
 def ask_over_ssh(target: str) -> str:

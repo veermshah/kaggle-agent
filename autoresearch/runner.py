@@ -6,19 +6,16 @@ import json
 import os
 import re
 import shutil
-import subprocess
-import sys
-import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
-import psutil
 
-from core.proc import kill_tree
+from autoresearch import remote
+from autoresearch.supervise import supervise, tail
 from core.settings import PROJECT_ROOT
 from evaluation.validation import fold_ids, fold_split
 from experiments.blending import to_space
@@ -42,6 +39,7 @@ class Options:
     memory_gb: float = 16.0
     objective: str = "solo"         # or "blend": what the pipeline adds to `base`
     base: int | None = None         # experiment whose predictions the blend starts from
+    on: str | None = None           # another machine to train on (remote.py)
 
 
 def allowed_losses(k: int) -> int:
@@ -117,23 +115,14 @@ def _write_fold(ctx: CVContext, source: bytes, work: Path, fold: int, options: O
     return va, order
 
 
+def _threads_env(options: Options) -> dict[str, str]:
+    return dict.fromkeys(("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "LOKY_MAX_CPU_COUNT"),
+                         str(options.threads))
+
+
 def _child_env(options: Options) -> dict[str, str]:
-    n = str(options.threads)
-    env = {**sanitized_env(), "OMP_NUM_THREADS": n, "MKL_NUM_THREADS": n, "OPENBLAS_NUM_THREADS": n,
-           "LOKY_MAX_CPU_COUNT": n, "PYTHONUTF8": "1"}
+    env = {**sanitized_env(), **_threads_env(options), "PYTHONUTF8": "1"}
     return env if options.gpu else {**env, "CUDA_VISIBLE_DEVICES": "-1"}
-
-
-def _memory(pid: int) -> int:
-    """Of the process and its children: a venv's python.exe on Windows only starts the real one."""
-    total = 0
-    try:
-        proc = psutil.Process(pid)
-        for p in [proc, *proc.children(recursive=True)]:
-            total += p.memory_info().rss
-    except psutil.Error:
-        pass
-    return total
 
 
 def _short(message: str) -> str:
@@ -141,45 +130,34 @@ def _short(message: str) -> str:
     return re.sub(r"(?:[-+.\deE]+[\s,;\[\]()]+){12,}", "[numbers left out] ", message)
 
 
-def _run_child(work: Path, options: Options) -> dict[str, Any]:
-    limit, started = time_limit(options), time.monotonic()
-    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
-    with open(work / "output.txt", "wb") as output:
-        proc = subprocess.Popen([sys.executable, "-m", "autoresearch.child", str(work)], cwd=PROJECT_ROOT,
-                                env=_child_env(options), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                creationflags=flags)
-        try:
-            while True:
-                try:
-                    proc.wait(timeout=1.0)
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
-                if time.monotonic() - started > limit:
-                    raise PipelineError(f"stopped after {limit:.0f} s; the budget is {options.seconds:.0f} s per fold. "
-                                        "Use data.time_left()")
-                if _memory(proc.pid) > options.memory_gb * 2**30:
-                    raise PipelineError(f"used more than {options.memory_gb:.0f} GB of memory")
-        finally:
-            if proc.poll() is None:
-                kill_tree(proc.pid)
-                proc.wait(timeout=30)
+def _run_child(work: Path, options: Options, stopped: Callable[[], bool]) -> dict[str, Any]:
+    limit = time_limit(options)
+    if options.on:
+        job = {"limit": limit, "memory_gb": options.memory_gb, "gpu": options.gpu, "threads": _threads_env(options)}
+        code, why, output = remote.run_child(options.on, work, job, stopped)
+    else:
+        code, why = supervise(work, PROJECT_ROOT, _child_env(options), limit, options.memory_gb)
+        output = tail(work)
+    if why == "time":
+        raise PipelineError(f"stopped after {limit:.0f} s; the budget is {options.seconds:.0f} s per fold. "
+                            "Use data.time_left()")
+    if why:
+        raise PipelineError(f"used more than {options.memory_gb:.0f} GB of memory")
     try:
         reply = json.loads((work / "reply.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        tail = (work / "output.txt").read_text(encoding="utf-8", errors="replace")[-1500:]
-        raise PipelineError(f"the process ended with code {proc.returncode} and no answer. {_short(tail)}") from None
+        raise PipelineError(f"the process ended with code {code} and no answer. {_short(output)}") from None
     if not reply.get("ok"):
         raise PipelineError(_short(f"{reply.get('error')}\n{reply.get('trace') or ''}"))
     return reply
 
 
-def run_fold(ctx: CVContext, source: bytes, work: Path, fold: int, options: Options
-             ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+def run_fold(ctx: CVContext, source: bytes, work: Path, fold: int, options: Options,
+             stopped: Callable[[], bool] = lambda: False) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
     """(validation rows, their predictions, holdout predictions, test predictions, seconds)"""
     work = work / f"{fold}-{uuid.uuid4().hex[:8]}"      # a new one, since a leftover process may still sit in an old one
     va, order = _write_fold(ctx, source, work, fold, options)
-    seconds = _run_child(work, options)["seconds"]
+    seconds = _run_child(work, options, stopped)["seconds"]
     shuffled = np.load(work / "pred.npy", allow_pickle=False)
     if shuffled.shape[0] != len(order) or not np.isfinite(shuffled).all():
         raise PipelineError("the predictions have the wrong length or missing values")
@@ -197,10 +175,11 @@ def _scored(score: Any) -> Any:
         raise PipelineError(_short(f"the metric refused the predictions: {type(exc).__name__}: {str(exc)[:500]}")) from exc
 
 
-def evaluate(ctx: CVContext, source: bytes, work: Path, options: Options, rival: list[float] | None = None
-             ) -> dict[str, Any]:
+def evaluate(ctx: CVContext, source: bytes, work: Path, options: Options, rival: list[float] | None = None,
+             stopped: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """Cross-validate a pipeline. With a `rival` (the kept pipeline's scores per fold) it stops as soon as so many folds
-    are lost that it cannot be kept any more. Returns {"result": CVResult or None, "fold_scores", "seconds"}."""
+    are lost that it cannot be kept any more. Returns {"result": CVResult or None, "fold_scores", "seconds"}.
+    `stopped` ends a wait for another machine."""
     task, folds, y = ctx.task, fold_ids(ctx.folds), ctx.data.y
     k, sign = ctx.data.n_classes, 1 if ctx.metric.greater_is_better else -1
     oof, hold = _empty_like(task, len(y), k), _empty_like(task, len(ctx.holdout_idx), k, 0.0)
@@ -210,7 +189,7 @@ def evaluate(ctx: CVContext, source: bytes, work: Path, options: Options, rival:
     can_stop = rival is not None and not (ctx.metric.needs == "label" and task == "binary")
     try:
         for i, fold in enumerate(folds):
-            va, p_va, p_hold, p_test, took = run_fold(ctx, source, work, fold, options)
+            va, p_va, p_hold, p_test, took = run_fold(ctx, source, work, fold, options, stopped)
             if task == "regression" and ctx.config.get("target_non_negative"):
                 p_va, p_hold, p_test = (np.clip(p, 0, None) for p in (p_va, p_hold, p_test))
             oof[va], seconds = p_va, seconds + took

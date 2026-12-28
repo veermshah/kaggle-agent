@@ -68,6 +68,12 @@ autosubmit:
   late_hour_utc: 18
   final_hours: 12                 # this close to the deadline no slot is reserved
 
+autoresearch:
+  remote:                         # `autoresearch run --on NAME`: NAME is part of a name in publish.machines below
+    folder: kaggle-agent-work/autoresearch      # there, seen from the home folder; it may be deleted when nothing runs
+    python: kaggle-agent-work/venv/bin/python   # needs what pipelines import, psutil, pyarrow and pyyaml
+    cores: null                   # CPU cores it may use there, e.g. 0-3 or 0,2,4
+
 publish:                          # `main.py publish`: live status for the public site (docs/live-snapshot.md)
   url: null                       # site address, https only; env KAGGLE_AGENT_PUBLISH_URL overrides it
   token_file: config/site_token.txt   # bearer token (git-ignored); env KAGGLE_AGENT_PUBLISH_TOKEN overrides it
