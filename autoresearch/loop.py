@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from autoresearch.editor import FILES, PipelineEditor
+from autoresearch.remote import RemoteError
 from autoresearch.runner import Options, PipelineError, blend, decide, evaluate, has_original
 from autoresearch.screen import screen_model
 from core.proc import PidLock, pid_alive
@@ -47,6 +48,7 @@ class Lab:
     def __init__(self, ws: Workspace):
         self.ws, self.root = ws, ws.root / "autoresearch"
         self.program, self.notes, self.log = (self.root / n for n in ("program.md", "notes.md", "log.jsonl"))
+        self.waiting = self.root / "waiting.json"       # an attempt that was written, but not scored yet
 
     def attempt(self, i: int) -> Path:
         return self.root / "attempts" / f"{i:04d}"
@@ -99,9 +101,9 @@ def _exclusive(lab: Lab) -> Iterator[None]:
 
 @contextmanager
 def _gpu(lab: Lab, options: Options) -> Iterator[None]:
-    """One program at a time on the GPU: the lock is the one the daemons use."""
+    """One program at a time on this machine's GPU: the lock is the one the daemons use."""
     lock = PidLock(workspaces_root() / ".gpu.lock")
-    if options.gpu:
+    if options.gpu and not options.on:
         while not lock.acquire():
             if (lab.root / "STOP").exists():
                 raise KeyboardInterrupt
@@ -134,12 +136,12 @@ def _start(lab: Lab, ctx: CVContext, options: Options) -> None:
         if kept["validation"] != ctx.validation_version:
             raise ResearchError(f"The validation folds changed, so earlier scores do not compare. Move {lab.root} away")
         changed = {k for k, v in asdict(options).items() if kept["options"].get(k) != v}
-        if changed <= {"gpu", "threads"}:       # where it runs, not what is measured
+        if changed <= {"gpu", "threads", "on"}:       # where it runs, not what is measured
             (lab.root / "settings.json").write_text(json.dumps({**kept, "options": asdict(options)}, indent=1),
                                                     encoding="utf-8")
         else:
-            raise ResearchError(f"This research was started with {kept['options']}. Use the same options (--gpu and --threads may change), or move "
-                                f"{lab.root} away to start again")
+            raise ResearchError(f"This research was started with {kept['options']}. Use the same options (--gpu, --threads "
+                                f"and --on may change), or move {lab.root} away to start again")
         return
     if len(fold_ids(ctx.folds)) < 3:
         raise ResearchError("Autoresearch needs at least 3 validation folds to tell a gain from noise")
@@ -157,7 +159,7 @@ def _start(lab: Lab, ctx: CVContext, options: Options) -> None:
     if problems:
         raise ResearchError(f"The first pipeline does not pass the screen: {problems}")
     with _gpu(lab, options):
-        out = evaluate(ctx, source, lab.root / "work" / "fold", options)
+        out = evaluate(ctx, source, lab.root / "work" / "fold", options, None, (lab.root / "STOP").exists)
     lab.add(source, out["result"], status="start", summary="The first pipeline", parent=None,
             **_judged(ctx, out, options))
 
@@ -194,7 +196,8 @@ def write_feedback(lab: Lab, ctx: CVContext, folder: Path) -> None:
 
 
 def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Options) -> dict[str, Any]:
-    """One experiment. Its cost is part of the record whatever happens."""
+    """One experiment. Its cost is part of the record whatever happens. When it cannot be scored, because the other
+    machine is out of reach or the run is stopped, the next call scores it before anything new is written."""
     best, started = lab.best(), time.time()
     child, feedback = lab.root / "work" / "child", lab.root / "work" / "feedback"
     shutil.rmtree(child, ignore_errors=True)
@@ -204,29 +207,34 @@ def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Op
     write_feedback(lab, ctx, feedback)
     cost, summary, error, out = 0.0, "", None, None
     source = before = (child / "pipeline.py").read_bytes()
+    waiting = json.loads(lab.waiting.read_text(encoding="utf-8")) if lab.waiting.exists() else {}
+    if waiting.get("parent") == best["id"]:
+        source, summary, cost = waiting["source"].encode("utf-8"), waiting["summary"], waiting["cost"]
+        (child / "pipeline.py").write_bytes(source)
     for _ in range(1 + REPAIRS):
-        editor.error = error
-        budget.tell(editor)
-        files = snapshot(child, FILES)
-        try:
-            info = editor.edit(child, feedback, 1) or {}
-        except EditorError as exc:
-            budget.spend(exc.info)
-            _append(lab.log, {"status": "session", "cost": exc.info.get("cost"), "cost_bound": exc.info.get("cost_bound")})
-            cost += float(exc.info.get("cost") or exc.info.get("cost_bound") or 0.0)
-            if source == before:        # nothing was written yet; after a crash the attempt still counts as failed
-                return {"id": None, "status": "editor failed", "error": str(exc), "cost": round(cost, 4)}
-            break
-        settle(child, files)
-        budget.spend(info)
-        # Written at once: training can take an hour, and a run that is stopped meanwhile has still spent this.
-        _append(lab.log, {"status": "session", "cost": info.get("cost"), "cost_bound": info.get("cost_bound")})
-        shutil.copyfile(child / "notes.md", lab.notes)
-        cost += float(info["cost"] if info.get("cost") is not None else info.get("cost_bound") or 0.0)
-        summary = summary or str(info.get("summary") or "")[:1500]
-        source, error = (child / "pipeline.py").read_bytes(), None
-        if source == before:
-            break
+        if source == before or error:       # otherwise an earlier call wrote it
+            editor.error = error
+            budget.tell(editor)
+            files = snapshot(child, FILES)
+            try:
+                info = editor.edit(child, feedback, 1) or {}
+            except EditorError as exc:
+                budget.spend(exc.info)
+                _append(lab.log, {"status": "session", "cost": exc.info.get("cost"), "cost_bound": exc.info.get("cost_bound")})
+                cost += float(exc.info.get("cost") or exc.info.get("cost_bound") or 0.0)
+                if source == before:        # nothing was written yet; after a crash the attempt still counts as failed
+                    return {"id": None, "status": "editor failed", "error": str(exc), "cost": round(cost, 4)}
+                break
+            settle(child, files)
+            budget.spend(info)
+            # Written at once: training can take an hour, and a run that is stopped meanwhile has still spent this.
+            _append(lab.log, {"status": "session", "cost": info.get("cost"), "cost_bound": info.get("cost_bound")})
+            shutil.copyfile(child / "notes.md", lab.notes)
+            cost += float(info["cost"] if info.get("cost") is not None else info.get("cost_bound") or 0.0)
+            summary = summary or str(info.get("summary") or "")[:1500]
+            source, error = (child / "pipeline.py").read_bytes(), None
+            if source == before:
+                break
         problems = screen_model(source)[1]
         if problems:
             error = "refused by the screen: " + "; ".join(problems)
@@ -234,10 +242,14 @@ def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Op
         try:
             with _gpu(lab, options):
                 out = evaluate(ctx, source, lab.root / "work" / "fold", options, None if options.objective == "blend"
-                               else best["judged"])
+                               else best["judged"], (lab.root / "STOP").exists)
             break
         except PipelineError as exc:
             error = str(exc)
+        except (RemoteError, KeyboardInterrupt):
+            lab.waiting.write_text(json.dumps({"parent": best["id"], "source": source.decode("utf-8"), "summary": summary,
+                                               "cost": cost}), encoding="utf-8")
+            raise
     record: dict[str, Any] = {"parent": best["id"], "summary": summary, "cost": round(cost, 4)}
     if source == before:
         return {"id": None, "status": "unchanged", **record}
@@ -252,7 +264,9 @@ def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Op
             record.update({k: v for k, v in decision.items() if k != "keep"})
         keep = "judged" in scores and decision["keep"]
         record["status"], result = ("kept", out["result"]) if keep else ("discarded", None)
-    return lab.add(source, result, total_seconds=round(time.time() - started, 1), **record)
+    meta = lab.add(source, result, total_seconds=round(time.time() - started, 1), **record)
+    lab.waiting.unlink(missing_ok=True)
+    return meta
 
 
 def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: Any = None, model: str | None = None,
@@ -282,7 +296,16 @@ def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: A
                 if stop.exists() or budget.reached():
                     reason = budget.reached() or "STOP file"
                     break
-                record = _attempt(lab, ctx, editor, budget, options)
+                try:
+                    record = _attempt(lab, ctx, editor, budget, options)
+                except RemoteError as exc:      # the attempt is in lab.waiting
+                    if not continuous:
+                        reason = f"{exc} The attempt is kept and is scored first next time, there or here"
+                        break
+                    log.warning("%s Waiting", exc)
+                    resume = time.monotonic() + WAIT_SECONDS[-1]
+                    _pause(stop, budget, lambda: time.monotonic() >= resume)
+                    continue
                 _append(lab.log, {k: record.get(k) for k in ("id", "status", "cv_score", "gain")})
                 done.append(record)
                 log.info("attempt %s: %s cv %s gain %s", record["id"], record["status"], _number(record.get("cv_score")),

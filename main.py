@@ -692,7 +692,7 @@ def cmd_evolve(args):
 @command("autoresearch")
 def cmd_autoresearch(args):
     """An agent rewrites one model file; the harness scores it and keeps real gains (docs/autoresearch.md)."""
-    from autoresearch import loop
+    from autoresearch import loop, remote
     from autoresearch.runner import Options, default_threads
     ws = _ws(args)
     if args.action == "status":
@@ -708,7 +708,9 @@ def cmd_autoresearch(args):
                          "attempt number", str(meta["id"]))
         return loop.approve(ws, _tracker(), meta["id"])
     options = Options(seconds=args.seconds, threads=args.threads or default_threads(), gpu=args.gpu,
-                      objective=args.objective, base=args.base_exp)
+                      objective=args.objective, base=args.base_exp, on=args.on)
+    if args.on:
+        remote.machine(args.on)
     loop.check_base(ws, _tracker(), args.base_exp)
     return loop.run(ws, options, None if args.continuous else args.attempts, model=args.model, max_hours=args.max_hours,
                     max_cost=args.max_cost, daily_cost=args.daily_cost)
@@ -957,6 +959,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--seconds", type=float, default=300, help="run: training time per fold")
     sp.add_argument("--threads", type=int, help="run: CPU threads (default: a quarter of the machine)")
     sp.add_argument("--gpu", action="store_true", help="run: let the pipeline use the GPU")
+    sp.add_argument("--on", metavar="NAME", help="run: train on this machine of publish.machines, over SSH")
     sp.add_argument("--objective", choices=["solo", "blend"], default="solo",
                     help="run: judge the model alone, or what it adds to --base-exp")
     sp.add_argument("--base-exp", type=int, help="run: experiment to blend with, usually the best ensemble")

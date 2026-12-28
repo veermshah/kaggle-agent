@@ -39,6 +39,28 @@ python main.py autoresearch approve -c SLUG --id 7                           # a
 Choosing among many attempts on the same folds still favours lucky ones, only less. So trust a series of small gains
 less than one large one, and look at the holdout (`promote`) before the final submission.
 
+## On another machine
+
+```sh
+python main.py autoresearch run -c SLUG --gpu --on spark --threads 8
+```
+
+trains the folds over SSH on a Linux machine, so that this one's GPU stays free for the daemons. The sessions, the
+validation labels and the scoring stay here. `spark` is part of a name in `publish.machines` of `config/local.yaml`, which
+also has the SSH target; `autoresearch.remote` there sets the folder, the Python and the CPU cores to use. Like `--gpu`,
+`--on` may change between runs of the same lab. Library versions differ between machines, and with them the scores a
+little, so do not switch back and forth without need.
+
+- One connection per fold carries the code the child imports and the fold's work folder over, and `pred.npy`, `reply.json`
+  and, after a crash, the end of the output back. The folder there is deleted at the end.
+- A fold starts when nobody computes on that GPU and enough memory is free, one fold at a time, at the lowest CPU
+  priority. If somebody else needs the GPU or the memory runs short, the fold is given up and starts again later.
+- On that GPU PyTorch and CatBoost get at most 24 GB, because a DGX Spark's GPU uses the memory all programs share.
+- A lost connection is not the pipeline's fault. The other end stops the child within a minute, and the fold is tried
+  again for about 45 minutes. Then the run ends (or waits, with `--continuous`) and keeps the attempt in `waiting.json`;
+  the next run scores it first, with or without `--on`. An attempt interrupted by Ctrl+C is kept the same way.
+- If the machine asks for a sign-in, the log says so. Sign in by hand; the link is not shown.
+
 ## Limits
 
 The screen allows named functions of named libraries, and the child process has no secrets, no network, no processes and
