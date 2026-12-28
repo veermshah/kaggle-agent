@@ -119,7 +119,7 @@ def _judged(ctx: CVContext, out: dict[str, Any], options: Options) -> dict[str, 
     result, scores = out["result"], {"fold_scores": out["fold_scores"], "seconds": out["seconds"]}
     if result is None:
         return scores
-    scores.update(cv_score=result.cv_score, judged=result.fold_scores)
+    scores.update(cv_score=result.cv_score, judged=result.fold_scores, on=options.on)
     if options.base is not None and ctx.task != "multiclass":
         both = blend(ctx, result.oof, options.base)
         scores.update(blend_score=both.cv_score)
@@ -162,6 +162,29 @@ def _start(lab: Lab, ctx: CVContext, options: Options) -> None:
         out = evaluate(ctx, source, lab.root / "work" / "fold", options, None, (lab.root / "STOP").exists)
     lab.add(source, out["result"], status="start", summary="The first pipeline", parent=None,
             **_judged(ctx, out, options))
+
+
+def _rescore(lab: Lab, ctx: CVContext, options: Options) -> str | None:
+    """Score the best pipeline again when the folds now train on another machine: other library versions and speeds move
+    its score by as much as a late gain. Returns why it cannot run there, before a session is paid for."""
+    best = lab.best()
+    if best.get("on") == options.on:
+        return None
+    where, source = options.on or "this machine", (lab.attempt(best["id"]) / "pipeline.py").read_bytes()
+    log.info("scoring attempt %s again on %s", best["id"], where)
+    try:
+        with _gpu(lab, options):
+            out = evaluate(ctx, source, lab.root / "work" / "fold", options, None, (lab.root / "STOP").exists)
+    except PipelineError as exc:
+        return f"attempt {best['id']} does not run on {where}: {exc}"
+    again = lab.add(source, out["result"], status="kept", parent=best["id"], **_judged(ctx, out, options),
+                    summary=f"Attempt {best['id']} unchanged, scored again because the folds now train on {where}")
+    if lab.waiting.exists():
+        waiting = json.loads(lab.waiting.read_text(encoding="utf-8"))
+        if waiting["parent"] == best["id"]:
+            lab.waiting.write_text(json.dumps({**waiting, "parent": again["id"]}), encoding="utf-8")
+    log.info("attempt %s: cv %s there, %s before", again["id"], _number(again["cv_score"]), _number(best["cv_score"]))
+    return None
 
 
 def _number(value: Any, digits: int = 6) -> str:
@@ -282,6 +305,9 @@ def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: A
         ctx, budget = load_context(ws), _Budget(max_hours, max_cost)
         try:
             _start(lab, ctx, options)
+            unusable = _rescore(lab, ctx, options)
+            if unusable:
+                reason, continuous, attempts = unusable, False, 0
             editor = editor or PipelineEditor({
                 "slug": ws.slug, "metric": ctx.metric.name, "direction": ctx.metric.direction, "seconds": options.seconds,
                 "device": "cuda" if options.gpu else "cpu",
@@ -319,6 +345,8 @@ def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: A
                     break
         except KeyboardInterrupt:
             reason = "interrupted"
+        except RemoteError as exc:      # before the first attempt; later ones are handled above
+            reason = str(exc)
         finally:
             stop.unlink(missing_ok=True)
     return {"stopped": reason, "attempts": len(done), "kept": [r["id"] for r in done if r["status"] == "kept"],

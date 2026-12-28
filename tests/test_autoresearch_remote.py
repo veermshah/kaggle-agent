@@ -254,16 +254,16 @@ def lab(make_comp):
 
 def test_an_attempt_survives_a_machine_that_is_gone(lab, ssh):
     loop.run(lab.ws, Options(seconds=60, threads=2, memory_gb=1.0), 0, editor=Script())
-    (ssh / "plan.txt").write_text("run refuse refuse refuse")
+    (ssh / "plan.txt").write_text("run " * 6 + "refuse refuse refuse")     # the best again on 5 folds, then the new one
     out = loop.run(lab.ws, THERE, 3, editor=Script(LINEAR))                 # where it runs may change
-    assert "The Box" in out["stopped"] and "kept" in out["stopped"] and len(lab.attempts()) == 1 and out["cost"] == 0.5
+    assert "The Box" in out["stopped"] and "kept" in out["stopped"] and len(lab.attempts()) == 2 and out["cost"] == 0.5
     assert lab.settings["options"]["on"] == "spark" and lab.waiting.exists()
     script = Script()
     out = loop.run(lab.ws, Options(seconds=60, threads=2, memory_gb=1.0), 1, editor=script)
-    kept = lab.attempts()[1]
-    assert out["kept"] == [1] and script.errors == [] and out["cost"] == 0      # no new session was needed
+    kept = lab.attempts()[3]
+    assert out["kept"] == [3] and script.errors == [] and out["cost"] == 0      # no new session was needed
     assert kept["summary"] == "idea 1" and kept["cost"] == 0.5 and not lab.waiting.exists()
-    assert (lab.attempt(1) / "pipeline.py").read_text() == LINEAR
+    assert (lab.attempt(3) / "pipeline.py").read_text() == LINEAR
 
 
 def test_a_stopped_attempt_is_scored_first_next_time_and_can_still_be_repaired(lab, monkeypatch):
@@ -279,6 +279,36 @@ def test_a_stopped_attempt_is_scored_first_next_time_and_can_still_be_repaired(l
     script = Script(LINEAR)
     assert loop.run(lab.ws, here, 1, editor=script)["kept"] == [1]
     assert len(script.errors) == 1 and "ZeroDivisionError" in script.errors[0] and lab.attempts()[1]["cost"] == 1.0
+
+
+def test_on_another_machine_the_best_is_scored_again_before_anything_is_compared(lab, monkeypatch):
+    here, there = Options(seconds=60, threads=2), Options(seconds=60, threads=2, on="spark")
+    loop.run(lab.ws, here, 0, editor=Script())
+    lab.waiting.write_text(json.dumps({"parent": 0, "source": LINEAR, "summary": "saved", "cost": 1.0}), encoding="utf-8")
+    real, asked = loop.evaluate, []
+
+    def evaluate(ctx, source, work, options, *rest):
+        asked.append(options.on)
+        return real(ctx, source, work, here, *rest)
+    monkeypatch.setattr(loop, "evaluate", evaluate)
+    out = loop.run(lab.ws, there, 1, editor=Script())
+    again, saved = lab.attempts()[1:]
+    assert asked == ["spark"] * 2 and out["kept"] == [2] and (again["parent"], again["status"], again["on"]) == (0, "kept", "spark")
+    assert (saved["parent"], saved["summary"], saved["cost"]) == (1, "saved", 1.0) and not lab.waiting.exists()
+    loop.run(lab.ws, there, 0, editor=Script())
+    assert len(lab.attempts()) == 3
+
+
+@pytest.mark.parametrize("error, message", [(PipelineError("no cuda"), "does not run on spark"), (remote.RemoteError("gone"), "gone")])
+def test_a_machine_that_cannot_score_the_best_costs_no_session(error, message, lab, monkeypatch):
+    loop.run(lab.ws, Options(seconds=60, threads=2), 0, editor=Script())
+
+    def fail(*args):
+        raise error
+    monkeypatch.setattr(loop, "evaluate", fail)
+    script = Script(LINEAR)
+    assert message in loop.run(lab.ws, Options(seconds=60, threads=2, on="spark"), 1, editor=script)["stopped"]
+    assert not script.errors and len(lab.attempts()) == 1
 
 
 def test_the_local_gpu_lock_is_not_taken_for_work_elsewhere(lab, monkeypatch):

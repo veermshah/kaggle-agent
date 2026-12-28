@@ -48,8 +48,8 @@ python main.py autoresearch run -c SLUG --gpu --on spark --threads 8
 trains the folds over SSH on a Linux machine, so that this one's GPU stays free for the daemons. The sessions, the
 validation labels and the scoring stay here. `spark` is part of a name in `publish.machines` of `config/local.yaml`, which
 also has the SSH target; `autoresearch.remote` there sets the folder, the Python and the CPU cores to use. Like `--gpu`,
-`--on` may change between runs of the same lab. Library versions differ between machines, and with them the scores a
-little, so do not switch back and forth without need.
+`--on` may change between runs of the same lab. Library versions differ between machines, and with them the scores by as
+much as a late gain, so after a change the best pipeline is first scored again where the folds train now.
 
 - One connection per fold carries the code the child imports and the fold's work folder over, and `pred.npy`, `reply.json`
   and, after a crash, the end of the output back. The folder there is deleted at the end.
