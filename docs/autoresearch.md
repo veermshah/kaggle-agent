@@ -21,6 +21,8 @@ python main.py autoresearch approve -c SLUG --id 7                           # a
    session gets the error and one chance to fix it.
 3. It is kept if it beats the old version on all folds but at most one and by more than the standard error of the difference.
    As soon as it has lost too many folds for that, the rest is skipped. Otherwise the old version comes back.
+   With `--objective blend` a version counts by what it adds to the ensemble. One that is clearly better alone and does the
+   blend no harm is kept too: a weak model adds nothing, so small gains have to be able to add up first.
 4. `notes.md` stays either way: failures teach as much as successes.
 
 `workspaces/SLUG/autoresearch/program.md` is yours. The agent reads it before each attempt and cannot change it.

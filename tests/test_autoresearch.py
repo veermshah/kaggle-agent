@@ -11,7 +11,7 @@ from agents.base import build_context
 from autoresearch import loop
 from autoresearch.editor import PipelineEditor
 from autoresearch.loop import START, Lab, ResearchError
-from autoresearch.runner import Options, PipelineError, _scored, _write_fold, blend, evaluate, run_fold, verdict
+from autoresearch.runner import Options, PipelineError, _scored, _write_fold, blend, decide, evaluate, run_fold, verdict
 from autoresearch.screen import screen_model
 from evaluation.validation import fold_ids, fold_split
 from evolution.editor import EditorError
@@ -265,6 +265,19 @@ def test_only_a_gain_beyond_the_noise_is_kept():
     lucky = [0.83, 0.819, 0.779, 0.809, 0.789]       # one fold makes the mean better
     assert np.mean(lucky) > np.mean(old) and not verdict(lucky, old, True)["keep"]
     assert not verdict([0.81, 0.79, 0.79], [0.80, 0.80, 0.77], True)["keep"]    # three folds: all have to be won
+
+
+def test_with_a_blend_a_better_model_alone_is_a_step_on_the_way():
+    old = {"fold_scores": [0.80, 0.82, 0.78, 0.81, 0.79], "judged": [0.90, 0.91, 0.92, 0.93, 0.94]}
+
+    def new(alone, blend):
+        return {"fold_scores": [s + alone for s in old["fold_scores"]], "judged": [s + blend for s in old["judged"]]}
+    assert decide(new(-0.1, 0.001), old, True)["kept_for"] == "judged"
+    assert decide(new(0.01, 0.0), old, True)["kept_for"] == "alone"
+    assert not decide(new(0.01, -0.001), old, True)["keep"] and not decide(new(0.0, 0.0), old, True)["keep"]
+    solo = {"fold_scores": old["fold_scores"]}
+    solo["judged"] = solo["fold_scores"]
+    assert not decide(solo, solo, True)["keep"]
 
 
 def test_a_hopeless_attempt_stops_early(make_comp, tmp_path):

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from autoresearch.editor import FILES, PipelineEditor
-from autoresearch.runner import Options, PipelineError, blend, evaluate, verdict
+from autoresearch.runner import Options, PipelineError, blend, decide, evaluate, has_original
 from autoresearch.screen import screen_model
 from core.proc import PidLock, pid_alive
 from core.settings import workspaces_root
@@ -178,7 +178,7 @@ def write_feedback(lab: Lab, ctx: CVContext, folder: Path) -> None:
     (folder / "README.md").write_text("\n".join([
         f"# {ctx.ws.slug}", "",
         f"{len(ctx.data.train)} training rows, {len(ctx.data.test)} test rows, metric {ctx.metric.name} "
-        f"({ctx.metric.direction}).", "",
+        f"({ctx.metric.direction}). `data.X_original` is " + ("there" if has_original(ctx) else "None") + " here.", "",
         f"The version you edit is attempt {best['id']}: fold scores {[round(s, 6) for s in best['fold_scores']]}, "
         f"{best['seconds']} s for all folds.", "",
         "## Attempts", "",
@@ -248,7 +248,7 @@ def _attempt(lab: Lab, ctx: CVContext, editor: Any, budget: _Budget, options: Op
         scores = _judged(ctx, out, options)
         record.update(scores)
         if "judged" in scores:
-            decision = verdict(scores["judged"], best["judged"], ctx.metric.greater_is_better)
+            decision = decide(scores, best, ctx.metric.greater_is_better)
             record.update({k: v for k, v in decision.items() if k != "keep"})
         keep = "judged" in scores and decision["keep"]
         record["status"], result = ("kept", out["result"]) if keep else ("discarded", None)
@@ -272,7 +272,8 @@ def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: A
                 "slug": ws.slug, "metric": ctx.metric.name, "direction": ctx.metric.direction, "seconds": options.seconds,
                 "device": "cuda" if options.gpu else "cpu",
                 "objective": "What counts is the score of a blend with our best ensemble, so a model that makes other "
-                             "errors can win with a lower score of its own." if options.objective == "blend" else ""},
+                             "errors can win with a lower score of its own. A version that is clearly better alone and "
+                             "does the blend no harm is kept as well, as a step on the way." if options.objective == "blend" else ""},
                 lab.program, model=model)
             while continuous or len(done) < attempts:
                 if continuous and _spent_today(lab.log) >= daily_cost:
@@ -301,7 +302,7 @@ def run(ws: Workspace, options: Options, attempts: int | None = 10, *, editor: A
             "cost": round(budget.cost, 4), **status(ws, 5)}
 
 
-PUBLIC = ("id", "status", "cv_score", "gain", "gain_error", "folds_won", "blend_score", "seconds", "cost", "summary",
+PUBLIC = ("id", "status", "kept_for", "cv_score", "gain", "gain_error", "folds_won", "blend_score", "seconds", "cost", "summary",
           "error", "experiment")
 
 

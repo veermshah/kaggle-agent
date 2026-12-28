@@ -59,6 +59,19 @@ def verdict(new: list[float], old: list[float], greater_is_better: bool) -> dict
     return {"keep": keep, "gain": float(d.mean()), "gain_error": error, "folds_won": won, "folds": len(d)}
 
 
+def decide(new: dict[str, Any], old: dict[str, Any], greater_is_better: bool) -> dict[str, Any]:
+    """The verdict on `judged`. When that is the blend, a model that is clearly better alone is kept too, as long as the
+    blend does not get clearly worse: weak models add nothing, so without this step no chain of small gains could start."""
+    out = verdict(new["judged"], old["judged"], greater_is_better)
+    out["kept_for"] = "judged" if out["keep"] else None
+    if not out["keep"] and new["judged"] != new["fold_scores"]:
+        alone = verdict(new["fold_scores"], old["fold_scores"], greater_is_better)
+        worse = verdict(old["judged"], new["judged"], greater_is_better)["keep"]
+        if alone["keep"] and not worse:
+            out.update(keep=True, kept_for="alone")
+    return out
+
+
 def _frames(ctx: CVContext, with_original: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]:
     """Train, test and original rows with one dtype per column. Numbers that are integers in one table and floats in the other
     would otherwise turn into different strings."""
@@ -72,6 +85,10 @@ def _frames(ctx: CVContext, with_original: bool) -> tuple[pd.DataFrame, pd.DataF
     return full.iloc[:n], full.iloc[n:m], full.iloc[m:].reset_index(drop=True) if with_original else None
 
 
+def has_original(ctx: CVContext) -> bool:
+    return ctx.data.original is not None and (ctx.config.get("rules") or {}).get("external_data") == "allowed"
+
+
 def time_limit(options: Options) -> float:
     return options.seconds * 1.5 + GRACE
 
@@ -80,8 +97,7 @@ def _write_fold(ctx: CVContext, source: bytes, work: Path, fold: int, options: O
     """Everything the child may see. Returns the validation rows and the order of the rows to predict."""
     work.mkdir(parents=True)
     data, (tr, va) = ctx.data, fold_split(ctx.folds, fold, ctx.scheme["strategy"])
-    with_original = data.original is not None and (ctx.config.get("rules") or {}).get("external_data") == "allowed"
-    train, test, original = _frames(ctx, with_original)
+    train, test, original = _frames(ctx, has_original(ctx))
     new = pd.concat([train.iloc[va], train.iloc[ctx.holdout_idx], test], ignore_index=True)
     order = np.random.default_rng().permutation(len(new))       # unseeded: the code could repeat a seeded one
     (work / "pipeline.py").write_bytes(source)
