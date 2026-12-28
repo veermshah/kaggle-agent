@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import psutil
@@ -25,9 +26,21 @@ class PidLock:
     def owner(self) -> int | None:
         try:
             pid = int(self.path.read_text().strip())
-        except (FileNotFoundError, ValueError):
+            written = self.path.stat().st_mtime
+            # Process ids are reused: one that started after the lock was written is not its owner.
+            return pid if psutil.Process(pid).create_time() <= written + 2 else None
+        except psutil.AccessDenied:
+            return pid
+        except (FileNotFoundError, ValueError, psutil.NoSuchProcess):
             return None
-        return pid if psutil.pid_exists(pid) else None
+
+    def _being_written(self) -> bool:
+        """The file exists a moment before its PID is in it; that is not a stale lock."""
+        try:
+            info = self.path.stat()
+        except FileNotFoundError:
+            return False
+        return info.st_size == 0 and time.time() - info.st_mtime < 5
 
     def acquire(self) -> bool:
         if self.held:
@@ -45,14 +58,22 @@ class PidLock:
                 if owner == os.getpid():
                     self.held = True
                     return True
-                if owner is not None:
+                if owner is not None or self._being_written():
                     return False
                 self.path.unlink(missing_ok=True)  # stale
         return False
 
     def release(self) -> None:
-        if self.held and self.owner() in (os.getpid(), None):
-            self.path.unlink(missing_ok=True)
+        """On Windows the file cannot be deleted while another daemon reads it to see who the owner is, so try again."""
+        for wait in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                if self.held and self.owner() in (os.getpid(), None):
+                    self.path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
         self.held = False
 
     def __enter__(self):

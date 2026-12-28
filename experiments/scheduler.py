@@ -16,14 +16,17 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import psutil
+
 from agents.base import build_context, loop_settings
 from agents.command import make_agent
 from core.proc import PidLock, kill_tree, spawn_worker
 from core.resources import disk_free_gb
 from core.settings import load_settings, workspaces_root
 from core.workspace import Workspace
-from evaluation.metrics import get_metric
+from evaluation.metrics import metric_for
 from experiments.service import ExperimentError, queue_experiment, recover_stale
+from submissions.policy import autosubmit_settings
 from tracking.db import Tracker, utcnow
 
 log = logging.getLogger("kaggle_agent.scheduler")
@@ -48,9 +51,16 @@ def request_stop(ws: Workspace, now: bool = False) -> None:
 
 def daemon_state(ws: Workspace) -> dict[str, Any] | None:
     path = ws.root / "daemon.json"
-    if not path.exists():
-        return None
-    state = json.loads(path.read_text())
+    for attempt in range(20):
+        try:
+            state = json.loads(path.read_text())
+            break
+        except FileNotFoundError:
+            return None
+        except (ValueError, PermissionError):       # the daemon is rewriting it right now
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
     state["alive"] = PidLock(ws.root / "daemon.lock").owner() is not None
     return state
 
@@ -94,7 +104,7 @@ class Scheduler:
         self.slots = {"gpu": int(res["gpu_slots"]), "cpu": int(res["cpu_slots"])}
         self.default_max_seconds = float(res["max_experiment_seconds"])
         self.min_free_gb = float(res["min_free_disk_gb"])
-        self.metric = get_metric(self.config["metric"])
+        self.metric = metric_for(self.config)
         self.running: dict[int, Running] = {}
         self.dispatched = 0
         self.started = time.time()
@@ -104,6 +114,8 @@ class Scheduler:
         self.lock = PidLock(ws.root / "daemon.lock")
         self.gpu_lock = PidLock(workspaces_root() / ".gpu.lock")
         self._last_propose_count = -1
+        self.autosubmit_state: dict[str, Any] | None = None
+        self._next_autosubmit = self._next_refresh = 0.0
 
     # Helpers
     def _threads(self, resource: str) -> int:
@@ -112,6 +124,11 @@ class Scheduler:
         if resource == "gpu":
             return gpu_threads
         return max(1, (cpus - (gpu_threads if self.slots["gpu"] else 0)) // max(1, self.slots["cpu"]))
+
+    def _default_seconds(self, spec: dict[str, Any]) -> float:
+        """The usual limit, or the model's own one per seed when that is longer (config: max_seconds_by_model)."""
+        own = (self.settings["resources"].get("max_seconds_by_model") or {}).get(spec.get("model"), 0)
+        return max(self.default_max_seconds, float(own) * int(spec.get("n_seeds", 1)))
 
     def _write_state(self, status: str) -> None:
         state = {
@@ -122,6 +139,7 @@ class Scheduler:
             "running": [{"experiment_id": r.exp_id, "resource": r.resource,
                          "seconds": round(time.time() - r.started, 1)} for r in self.running.values()],
             "agent": self.agent.name, "stop_reason": self.stop_reason, "exhausted": self.exhausted,
+            "autosubmit": self.autosubmit_state,
         }
         (self.ws.root / "daemon.json").write_text(json.dumps(state, indent=2))
 
@@ -135,9 +153,12 @@ class Scheduler:
         return True
 
     def _converged(self, ctx) -> bool:
-        finished = [e for e in ctx.experiments if e["status"] == "succeeded"]
+        """Only results of this run count: restarting the daemon is a decision to keep looking, and used to end
+        at once because the previous run's flat stretch was still in the history."""
+        since = datetime.fromtimestamp(self.started, timezone.utc).isoformat(timespec="seconds")
+        finished = [e for e in ctx.experiments if e["status"] == "succeeded" and (e["finished_at"] or "") >= since]
         limit = int(self.loop["stop_after_no_improvement"])
-        if len(finished) < limit:
+        if limit <= 0 or len(finished) < limit:
             return False
         return not any(e["improved"] for e in finished[-limit:])
 
@@ -176,18 +197,43 @@ class Scheduler:
             self.gpu_lock.release()
 
     def _on_success(self, exp: dict) -> None:
-        if not self.metric.better(exp["cv_score"], self.best_seen):
+        if self.metric.better(exp["cv_score"], self.best_seen):
+            self.best_seen = exp["cv_score"]
+            self._next_autosubmit = 0.0         # look right away; the pacing rules decide whether it goes out
+
+    def submission_tick(self) -> None:
+        """Periodic submission upkeep. Autosubmit used to run only at the moment a new best appeared, so a model
+        that met a spent daily budget was never submitted, not even the next day."""
+        now = time.time()
+        if now < min(self._next_autosubmit, self._next_refresh):
             return
-        self.best_seen = exp["cv_score"]
-        auto = self.ws.load_config().get("autosubmit", {})
-        if auto.get("enabled"):
-            from submissions.manager import SubmissionManager
+        from submissions.manager import SubmissionManager
+        manager = SubmissionManager(self.ws, self.tracker)
+        pace = autosubmit_settings(manager.config)
+        if now >= self._next_autosubmit:
+            self._next_autosubmit = now + 60 * float(pace["check_minutes"])
+            before = self.autosubmit_state
             try:
-                outcome = SubmissionManager(self.ws, self.tracker).maybe_autosubmit(exp, self.metric)
-                if outcome:
-                    log.info("autosubmit: %s", outcome)
+                self.autosubmit_state = manager.autosubmit(self.metric)
             except Exception as exc:
-                log.warning("autosubmit failed: %s", exc)
+                self.autosubmit_state = {"error": str(exc)[:300]}
+            if self.autosubmit_state and self.autosubmit_state != before:
+                log.info("autosubmit: %s", self.autosubmit_state)
+            if (self.autosubmit_state or {}).get("status") == "submitted":
+                self._next_refresh = now + 60           # Kaggle usually scores within a minute
+                return
+        if now >= self._next_refresh:
+            self._next_refresh = now + 60 * float(pace["refresh_minutes"])
+            try:
+                scored = manager.refresh()              # no network call unless a score is outstanding
+                if scored:
+                    log.info("scores: %s", scored)
+            except Exception as exc:
+                log.warning("could not refresh submission scores: %s", exc)
+
+    def _submission_waiting(self) -> bool:
+        """A better model is only waiting for its slot, so a research daemon should not exit as idle."""
+        return self.propose_enabled and "waiting" in (self.autosubmit_state or {})
 
     def propose(self) -> int:
         ctx = build_context(self.ws, self.tracker)
@@ -197,10 +243,18 @@ class Scheduler:
                 f"no improvement in the last {self.loop['stop_after_no_improvement']} experiments")
             return 0
         n = int(self.loop.get("proposals_per_round", 3))
-        queued = 0
         gpu_busy = any(r.resource == "gpu" for r in self.running.values())
-        proposals = (self.agent.propose(ctx, n, gpu_busy=gpu_busy) if hasattr(self.agent, "fallback")
-                     else self.agent.propose(ctx, n))
+        fallback = getattr(self.agent, "fallback", None)
+        queued = self._queue(self.agent.propose(ctx, n, gpu_busy=gpu_busy) if fallback else self.agent.propose(ctx, n))
+        if not queued and fallback:
+            queued = self._queue(fallback.propose(ctx, n))      # an LLM that repeats itself must not end the run
+        self.exhausted = queued == 0
+        if self.exhausted:
+            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
+        return queued
+
+    def _queue(self, proposals: list) -> int:
+        queued = 0
         for prop in proposals:
             try:
                 out = queue_experiment(self.ws, self.tracker, prop.spec, prop.hypothesis, arm=prop.arm,
@@ -210,9 +264,6 @@ class Scheduler:
                 continue
             if not out["duplicate"] and out["status"] == "queued":
                 queued += 1
-        self.exhausted = queued == 0
-        if self.exhausted:
-            self.stop_reason = self.stop_reason or "research agent has no new experiments to propose"
         return queued
 
     def dispatch(self) -> None:
@@ -224,8 +275,10 @@ class Scheduler:
                     break  # another daemon owns the GPU
                 exp = self.tracker.claim_next(self.ws.slug, resource)
                 if exp is None:
+                    if resource == "gpu" and not any(r.resource == "gpu" for r in self.running.values()):
+                        self.gpu_lock.release()     # nothing to run on it: leave the GPU to other daemons
                     break
-                max_seconds = float(exp["spec"].get("max_seconds") or self.default_max_seconds)
+                max_seconds = float(exp["spec"].get("max_seconds") or self._default_seconds(exp["spec"]))
                 if exp["kind"] == "tune":
                     max_seconds = max(max_seconds, float(exp["spec"].get("timeout", 0)) * 1.5 + 600)
                 proc = spawn_worker(["worker", "--exp-id", str(exp["id"])],
@@ -242,6 +295,12 @@ class Scheduler:
         path = stop_file(self.ws)
         return path.read_text().strip() or "graceful" if path.exists() else None
 
+    def _drop_old_stop(self) -> None:
+        """Forget a stop meant for an earlier daemon, but keep one sent while this process was still starting."""
+        path = stop_file(self.ws)
+        if path.exists() and path.stat().st_mtime < psutil.Process().create_time():
+            path.unlink(missing_ok=True)
+
     def shutdown_workers(self, reason: str) -> None:
         for exp_id, r in list(self.running.items()):
             kill_tree(r.proc.pid)
@@ -253,7 +312,7 @@ class Scheduler:
     def run(self) -> dict[str, Any]:
         if not self.lock.acquire():
             raise ExperimentError(f"A daemon is already running for {self.ws.slug} (PID {self.lock.owner()})")
-        stop_file(self.ws).unlink(missing_ok=True)
+        self._drop_old_stop()
         recovered = recover_stale(self.ws, self.tracker, int(self.loop["max_attempts"]))
         best = self.tracker.best_experiment(self.ws.slug, self.ws.load_validation()["version"],
                                             self.config["direction"])
@@ -272,6 +331,8 @@ class Scheduler:
                         break
                     if stop:
                         self.stop_reason = "stop requested (graceful)"
+                    else:
+                        self.submission_tick()
                     can_dispatch = not stop and self._budget_left()
                     if can_dispatch and disk_free_gb(self.ws.root) < self.min_free_gb:
                         self.stop_reason = f"disk free below {self.min_free_gb} GB; dispatch paused"
@@ -290,8 +351,8 @@ class Scheduler:
                     idle = not self.running and not self.tracker.list_experiments(self.ws.slug, "queued")
                     if not self.running and (stop or not self._budget_left()):
                         break
-                    if idle and self.stop_when_idle and (self.exhausted or not self.propose_enabled
-                                                         or not can_dispatch):
+                    nothing_to_do = self.exhausted or not self.propose_enabled or not can_dispatch
+                    if idle and self.stop_when_idle and nothing_to_do and not self._submission_waiting():
                         self.stop_reason = self.stop_reason or "queue empty"
                         break
                     errors = 0

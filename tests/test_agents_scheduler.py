@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 
@@ -8,7 +9,7 @@ from agents.base import build_context
 from agents.command import CommandAgent, CompositeAgent, parse_proposals
 from agents.heuristic import HeuristicAgent
 from experiments import service
-from experiments.scheduler import Scheduler, request_stop
+from experiments.scheduler import Scheduler, request_stop, stop_file
 
 
 def test_heuristic_starts_with_baselines(make_comp, tracker):
@@ -117,12 +118,22 @@ def test_scheduler_recovers_interrupted_experiment(make_comp, tracker):
     assert tracker.get_experiment(out["experiment_id"])["status"] == "succeeded"
 
 
+def test_a_stop_sent_while_the_daemon_starts_is_kept(make_comp, tracker):
+    ws = make_comp("binary", n_train=300)
+    service.queue_experiment(ws, tracker, {"model": "linear"}, "x")
+    sched = Scheduler(ws, tracker, propose=False, stop_when_idle=False, max_hours=0.005, poll_seconds=0.1)
+    request_stop(ws)            # after the process began, before the loop's first round
+    result = sched.run()
+    assert (result["dispatched"], result["stop_reason"]) == (0, "stop requested (graceful)")
+
+
 def test_graceful_stop_request(make_comp, tracker):
     ws = make_comp("binary", n_train=600)
     service.queue_experiment(ws, tracker, {"model": "lgbm"}, "x")
     sched = Scheduler(ws, tracker, propose=False, poll_seconds=0.5)
     sched.lock.acquire()
     request_stop(ws)
+    os.utime(stop_file(ws), (1_000_000_000, 1_000_000_000))
     sched.lock.release()
     # A STOP file left before start is cleared on start, so the run proceeds normally.
     assert sched.run()["dispatched"] == 1
