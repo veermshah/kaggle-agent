@@ -671,7 +671,8 @@ def cmd_evolve(args):
     if args.action == "init":
         return loop.init(archive, home, args.workers)
     if args.action == "run":
-        return loop.run(archive, editor(), args.generations, home, args.workers, args.seed, **limits)
+        return loop.run(archive, editor(), None if args.continuous else args.generations, home, args.workers, args.seed,
+                        daily_cost=args.daily_cost, **limits)
     if args.action == "list":
         return loop.overview(archive)
     if args.action == "stop":
@@ -908,6 +909,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("evolve", help="self-improvement of the research strategy (docs/self-improvement.md)")
     sp.add_argument("action", choices=["init", "run", "list", "show", "editor-test", "adopt", "rollback", "stop"])
     sp.add_argument("--generations", type=int, default=10, help="run: how many variants to try")
+    sp.add_argument("--continuous", action="store_true", help="run: go on until `evolve stop`, waiting out limits")
+    sp.add_argument("--daily-cost", type=float, default=10.0,
+                    help="run --continuous: USD in any 24 hours, as reported by the claude CLI")
     sp.add_argument("--editor", choices=["claude", "random"], default="random",
                     help="who writes the variants; claude uses your Claude plan")
     sp.add_argument("--model", help="claude editor: model name (default: the CLI's own)")

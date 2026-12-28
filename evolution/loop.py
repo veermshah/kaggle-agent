@@ -15,8 +15,9 @@ import shutil
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from unittest import mock
 
 from core.proc import PidLock, pid_alive
@@ -40,6 +41,9 @@ MAX_EDITOR_FAILURES = 3     # in a row: no login or no quota left, so more tries
 MIN_PAIRS = 6               # six pairs that all point the same way happen by luck 3% of the time
 MIN_TEST_TASKS = 6          # the same, for adoption: a bootstrap over fewer tasks gives intervals that are too narrow
 TEST_SEEDS = (0, 1, 2)      # versions of every test task, so that luck with one draw of the data counts for less
+DAILY_COST = 10.0           # USD in any 24 hours that a continuous run spends on the claude editor unless told otherwise
+WAIT_SECONDS = (900, 1800, 3600)    # a continuous run waits out a used-up plan or a lost login instead of ending
+POLL_SECONDS = 5.0
 TEST_TASK_GENERATIONS = 5   # what an editor is told in an editor test, where there is no real countdown
 
 
@@ -283,22 +287,40 @@ def _generation(archive: Archive, editor: Editor, left: int, home: Path, workers
         info = _edit(editor, child, feedback, left, budget)
     except EditorError as exc:
         return {**record, "id": None, "status": "editor failed", "reason": str(exc), "cost": exc.info.get("cost"),
+                "cost_bound": exc.info.get("cost_bound"),
                 "seconds": round(time.time() - started, 1)}
     result = _judge(child, archive.path(parent["id"]), archive.replays(parent["id"]), home, workers)
     seconds = round(time.time() - started, 1)
     replays = result.get("replays") or []
     outcome = {"status": result["status"], "reason": result["reason"], "seconds": seconds, "cost": info.get("cost")}
+    bound = {"cost_bound": info["cost_bound"]} if info.get("cost_bound") is not None else {}
     new_id = archive.add(child, parent=parent["id"], editor=editor.name, replays=replays or None,
                          tokens=info.get("tokens"), refused=result.get("refused", ()), **outcome)
-    return {**record, "id": new_id, **outcome, "score": archive.get(new_id)["score"], "parent_score": parent["score"],
+    return {**record, "id": new_id, **outcome, **bound, "score": archive.get(new_id)["score"], "parent_score": parent["score"],
             "search": _score(replays, "search"), "select": _score(replays, "select"),
             "summary": str(info.get("summary") or "")[:500]}
 
 
-def run(archive: Archive, editor: Editor, generations: int, home: Path, workers: int = 2, seed: int = 0, *,
-        max_hours: float | None = None, max_cost: float | None = None) -> dict[str, Any]:
-    """Add up to `generations` variants. Limits and the STOP file are checked between generations, because the edit
-    has been paid for by then. Run it again to continue: the archive is the only state."""
+def _spent_today(archive: Archive) -> float:
+    """What the last 24 hours cost, read from the log so that a restart does not start a new allowance. A session that
+    died without reporting its cost counts as the most it was allowed to spend."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    return sum(float(r["cost"] if r.get("cost") is not None else r.get("cost_bound") or 0.0)
+               for r in _read_log(archive.root / "log.jsonl") if datetime.fromisoformat(r["at"]) >= since)
+
+
+def _pause(stop: Path, budget: _Budget, done: Callable[[], bool]) -> None:
+    """Wait until `done`, or until the run has to end anyway."""
+    while not (stop.exists() or budget.reached() or done()):
+        time.sleep(POLL_SECONDS)
+
+
+def run(archive: Archive, editor: Editor, generations: int | None, home: Path, workers: int = 2, seed: int = 0, *,
+        max_hours: float | None = None, max_cost: float | None = None, daily_cost: float = DAILY_COST) -> dict[str, Any]:
+    """Add up to `generations` variants, or go on until stopped when that is None. Limits and the STOP file are checked
+    between generations, because the edit has been paid for by then. Run it again to continue: the archive is the only
+    state. A continuous run pauses at `daily_cost` and after editor failures; it never adopts anything itself."""
+    continuous = generations is None
     done: list[dict[str, Any]] = []
     stop, failures, reason = archive.root / "STOP", 0, "all generations done"
     with _exclusive(archive):
@@ -306,17 +328,25 @@ def run(archive: Archive, editor: Editor, generations: int, home: Path, workers:
         budget = _Budget(max_hours, max_cost)
         try:
             _ensure_start(archive, home, workers)
-            while len(done) < generations:
+            while continuous or len(done) < generations:
+                if continuous and _spent_today(archive) >= daily_cost:
+                    log.info("%.2f USD used in the last 24 hours: waiting", _spent_today(archive))
+                    _pause(stop, budget, lambda: _spent_today(archive) < daily_cost)
                 if stop.exists() or budget.reached():
                     reason = budget.reached() or "STOP file"
                     break
-                record = _generation(archive, editor, generations - len(done), home, workers, seed, budget)
+                left = TEST_TASK_GENERATIONS if continuous else generations - len(done)
+                record = _generation(archive, editor, left, home, workers, seed, budget)
                 done.append(_append(archive.root / "log.jsonl", record))
                 log.info("variant %s from %s: %s %s", record["id"], record["parent"], record["status"],
                          "" if record.get("score") is None else
                          f"{record['score']:.4f} (parent {record['parent_score']:.4f})")
                 failures = failures + 1 if record["id"] is None else 0
-                if failures >= MAX_EDITOR_FAILURES:
+                if continuous and failures:
+                    resume = time.monotonic() + WAIT_SECONDS[min(failures, len(WAIT_SECONDS)) - 1]
+                    log.warning("the editor failed: %s. Trying again later", record["reason"])
+                    _pause(stop, budget, lambda: time.monotonic() >= resume)
+                elif failures >= MAX_EDITOR_FAILURES:
                     reason = f"the editor failed {failures} times in a row: {record['reason']}"
                     break
         except KeyboardInterrupt:

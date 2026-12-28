@@ -331,6 +331,32 @@ def test_limits_and_stop_file(archive, home):
     assert not (archive.root / "STOP").exists() and not loop.stop(archive)["running"]
 
 
+def test_a_continuous_run_waits_out_failures_and_the_daily_limit(archive, home, monkeypatch):
+    monkeypatch.setattr(loop, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(loop, "WAIT_SECONDS", (0.02, 0.02, 0.02))
+
+    def numbered(child):
+        (child / "policy.py").write_text(policy_text(len(archive.ids()) / 100), encoding="utf-8")
+
+    def last(child):
+        numbered(child)
+        loop.stop(archive)
+    broken = EditorError("usage limit reached", {"cost": 0.0})
+    script = Script(broken, broken, broken, broken, numbered, last)     # one failure more than ends a normal run
+    out = loop.run(archive, script, None, home / "bench")
+    assert out["stopped"] == "STOP file" and [g["id"] for g in out["generations"]] == [None] * 4 + [1, 2]
+    assert set(script.left) == {loop.TEST_TASK_GENERATIONS}
+
+    # 0.8 USD were used today, by an earlier process: nothing runs, and the time limit still ends the wait.
+    idle = Script(numbered)
+    out = loop.run(archive, idle, None, home / "bench", daily_cost=0.8, max_hours=0.2 / 3600)
+    assert out["stopped"] == "time limit" and not idle.left
+    log = archive.root / "log.jsonl"
+    log.write_text(log.read_text().replace('"at": "2', '"at": "1'))      # long ago: the allowance is back
+    out = loop.run(archive, Script(last), None, home / "bench", daily_cost=0.8)
+    assert out["stopped"] == "STOP file" and out["generations"][-1]["id"] == 3
+
+
 def test_one_run_at_a_time(archive, home):
     archive.init()
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

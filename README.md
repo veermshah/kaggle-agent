@@ -312,6 +312,7 @@ every version; each generation picks a parent, lets an editor write a child, and
 python main.py evolve init                                          # score the built-in strategy
 python main.py evolve run --editor random --generations 20          # baseline: random changes, no LLM
 python main.py evolve run --editor claude --generations 10 --max-cost 20 --max-hours 8
+python main.py evolve run --editor claude --continuous --daily-cost 10   # nonstop until `evolve stop`
 python main.py evolve list                                          # also: show --id N, stop
 python main.py evolve editor-test --a 7 --b 0 --editor claude       # did it get better at improving itself?
 python main.py evolve adopt --id 7                                  # only with a clear win on unseen tasks; rollback undoes it

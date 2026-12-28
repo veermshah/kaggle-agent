@@ -132,3 +132,10 @@ it, so they never touch the real tracker.
   writes what an editor may read.
 - The archive also has `replays`, `record_start`, `lineage` and `clean`. It is tied to the task list,
   `bench.BENCH_VERSION` and `bench.scale()` (the task, cost and reference files): after a benchmark change, old scores cannot be compared, so a new archive is needed.
+
+## Running nonstop
+
+`evolve run --continuous` keeps adding variants until `evolve stop`. It pauses when the last 24 hours cost `--daily-cost`
+(default 10 USD as the claude CLI reports it; read from the log, so a restart gets no new allowance), and it waits 15
+to 60 minutes after an editor failure such as a used-up plan. It never adopts a variant: `adopt` needs the run to be
+stopped first, and stays a person's decision.
